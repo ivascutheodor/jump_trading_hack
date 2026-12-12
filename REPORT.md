@@ -397,6 +397,12 @@ In all 6 runs, both maximums fall in the same histogram bucket. The observer pri
 {"alert":"slow_syscall","timestamp":1797078522.110829,"tid":69152,"syscall":"fsync","duration_us":1352.0,"runnable_us":0.0,"sleeps":2,"ret":0}
 ```
 
+To use it, give the observer the threshold and the PID of a running program:
+
+```console
+sudo bazel-bin/observer/observer --alert-us 1000 PID
+```
+
 Without the option nothing changes: no alerts, and the summary line only gains a `dropped_alerts` counter. The files in `results/` were recorded without it.
 
 **How it works.**
@@ -424,7 +430,8 @@ Without the option nothing changes: no alerts, and the summary line only gains a
 
 * The run took 24 s instead of 8, and the calls over 1 ms went from 248 to 4,535.
 * The median slow `fsync` went from 1.2 ms to 3.9 ms, and the slowest took 132 ms. 4,056 of the 4,521 slow `fsync` calls waited for a CPU at some point, but only for 1.7 s of their 17.8 s in total. Most of the extra time is still spent asleep. Our guess is that the kernel threads that write to the disk also wait for a CPU, but we did not check this.
-* 13 `write` calls also became slow. They never slept, and 12.0 ms of their 27.6 ms was spent waiting for a CPU. This is the case the alerts are made for: a `write` that took 14us in the median of this run took 7.9 ms, and the alert shows that 6.6 ms of it was waiting for a CPU.
+* 13 `write` calls also became slow. None of them slept. Three lost most of their time waiting for a CPU. This is the case the alerts are made for: a `write` usually takes about 20us in this run, but the one below took 7.9 ms, and the alert shows that 6.6 ms of it was waiting for a CPU.
+* The alerts do not explain every call. The other 10 slow `write` calls took 1.1 to 1.7 ms, and 9 of them show no waiting at all. We do not know why. The host may have taken the CPU away from the virtual machine.
 
 ```json
 {"alert":"slow_syscall","timestamp":1797078590.512185,"tid":69600,"syscall":"write","duration_us":7901.9,"runnable_us":6565.2,"sleeps":0,"ret":52}
@@ -432,7 +439,7 @@ Without the option nothing changes: no alerts, and the summary line only gains a
 
 **`market-data` `net`, 100us.** There are 3 alerts: `execve` (1.9 ms), `connect` (111us) and the first `recvfrom` (301us). That `recvfrom` slept once and returned 27 bytes, one message: the consumer was waiting for the producer's first price. No later `recvfrom` took 100us.
 
-**Cost.** In the `getppid()` loop of the next section (median of 5 rounds), a call took 239.6 ns with the observer and 253.6 ns with `--alert-us 1000`. Reading the two counters at every call start costs about 14 ns. Sending an alert costs more, but only slow calls send one.
+**Cost.** In the `getppid()` loop of the next section (median of 5 rounds), a call took 239.6 ns with the observer and 253.6 ns with `--alert-us 1000`. This was a separate measurement, so compare these two numbers only with each other. Reading the two counters at every call start costs about 14 ns. Sending an alert costs more, but only slow calls send one.
 
 ## Bonus: cost of the observer
 
@@ -528,7 +535,7 @@ python3 tools/plot_results.py
 
 * Each combination ran once, so small timing differences are not meaningful.
 * A call's duration includes time spent sleeping or waiting for a CPU. The `scheduler` field separates them for the whole process. The alerts separate them for each call, but only for calls over the threshold.
-* An alert's `runnable_us` does not include time the host takes from the virtual machine. One `write` in the busy run took 1.7 ms without sleeping or waiting for a CPU, and we cannot tell why.
+* An alert's `runnable_us` comes from the kernel's own counter. As shown in the section about running, blocked and waiting, that counter hides most of the wait after a wake-up on an idle CPU, so `runnable_us` can be too low. The `scheduler` field does not have this problem. Time that the host takes from the virtual machine is not included either.
 * We ran inside a virtual machine. If the host takes the CPU away from it, the observer still counts that time as running.
 * If a thread was already running when the observer attached, its time is counted from its next context switch. `run.sh` avoids this by starting the process paused.
 * Percentiles are rounded up to the end of their bucket, so they can be up to 25% too high.
