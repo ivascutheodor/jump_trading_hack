@@ -408,6 +408,36 @@ def plot_wait_modes():
     save(figure, "wait-modes.png")
 
 
+def plot_shared_memory():
+    """The cpu-intensive shm consumer reaches new messages page by page."""
+    lines = (RESULTS / "memory" / "cpu-intensive-shm-consumer.json").read_text()
+    samples = [json.loads(line) for line in lines.splitlines()]
+    samples = samples[:-1]  # the program gives the memory back as it ends
+    shared = [sample["memory"]["shared_kb"] for sample in samples]
+    seconds = range(1, len(samples) + 1)
+
+    figure, axis = plt.subplots(figsize=(9, 3.8), layout="constrained")
+    axis.step(seconds, shared, where="post", color=ROLE_COLORS["consumer"],
+              linewidth=2, label="shared memory in use")
+    grown = [(second, size) for second, size, before
+             in zip(seconds, shared, [0] + shared) if size > before]
+    axis.scatter(*zip(*grown), s=60, zorder=2, color=ROLE_COLORS["producer"],
+                 label="page fault that made new messages visible")
+    for second, size in grown:
+        axis.annotate(f"{size} KB", (second, size), (0, 8), ha="center",
+                      textcoords="offset points", fontsize=9, color=MUTED)
+    axis.set_xlim(0, len(samples) + 1)
+    axis.set_ylim(0, 240)
+    axis.set_xlabel("second of the run")
+    axis.set_ylabel("KB")
+    axis.tick_params(length=0)
+    axis.grid(axis="y")
+    figure.legend(ncols=2, frameon=False, loc="outside lower center")
+    figure.suptitle("cpu-intensive shm consumer: 50,000 messages, no system calls",
+                    fontsize=13)
+    save(figure, "shared-memory-cpu-intensive.png")
+
+
 def main():
     for workload in VARIANTS:
         plot_histograms(workload)
@@ -417,6 +447,7 @@ def main():
     plot_age_market_data()
     plot_age_io()
     plot_wait_modes()
+    plot_shared_memory()
 
 
 if __name__ == "__main__":

@@ -17,6 +17,7 @@ Besides the required metrics, we added:
 | [Message age, from tick to consumer](#bonus-message-age-tick-to-consumer) | In `market-data`, half of the messages are already 20 to 229us old when they arrive, although `recv` itself takes about 1us. |
 | [Latency percentiles per system call](#bonus-latency-percentiles-per-system-call) | `fsync` is the slow call: about 0.7 ms (p50), 250 times slower than `write`. |
 | [Running, blocked or waiting for a CPU](#bonus-running-blocked-or-waiting-for-a-cpu) | `io-intensive` is limited by the disk, not by the CPU. We also found that the kernel's own counters hide most of the wait after a wake-up on an idle CPU. |
+| [Page faults and memory in use](#bonus-page-faults-and-memory-in-use) | Shows data arriving through shared memory, where there are no system calls: 50,000 messages caused only 4 page faults. |
 | [Latency alerts through a ring buffer](#bonus-latency-alerts-through-a-ring-buffer) | One line for each slow call, with the reason. On a busy machine, a `write` took 7.9 ms, and 6.6 ms of it was waiting for a CPU. |
 | [Cost of the observer](#bonus-cost-of-the-observer) | About 0.19us per system call, roughly 300 times less than `strace`. |
 | [Live dashboard](#bonus-live-dashboard) | Shows all of this in a window while the programs run, except the alerts. |
@@ -317,6 +318,93 @@ The fourth program woke up from a short sleep 2,483 times, and its times did not
 
 The cause is how the kernel keeps time. When it wakes a thread on an idle CPU, it reads its clock at the wakeup and, to save work, [reuses that value](https://github.com/torvalds/linux/blob/v6.18/kernel/sched/core.c#L2212-L2217) when the thread starts to run. The time in between is then counted as CPU time instead of waiting. In our test the clock had not moved in 2,316 of 2,484 wakeups. When our hooks read the kernel's clock instead of the real time, they gave the kernel's numbers. The observer reads the real time, so it shows this wait, about 10us per wakeup here. The kernel's counters hide most of it.
 
+## Bonus: page faults and memory in use
+
+**What it does.** Shared memory moves data without system calls, so a system call observer is blind to it. The kernel still notices one thing: the first time a program touches a page of memory (4 KB), the page is not connected to the program yet. The CPU stops the program, the kernel connects the page, and the program continues. This is a page fault. The new `memory` field reports:
+
+* **Minor faults:** the data was already in memory, or the page only had to be filled with zeros.
+* **Major faults:** the data had to be read from the disk first.
+* **The memory in use** (resident set size, `rss_kb`), split into three kinds: `file_kb` (program code and libraries), `anonymous_kb` (heap and stack) and `shared_kb` (shared memory).
+
+For both kinds of faults it gives the count and the p50, p90, p99 and maximum duration, with the same histogram as for the system calls.
+
+**How it works.** The kernel side is `observer/memory.bpf.c`:
+
+| Hook | When it runs | What it does |
+| --- | --- | --- |
+| `fentry/handle_mm_fault` | The kernel starts to handle a fault | Saves the time for this thread |
+| `fexit/handle_mm_fault` | The kernel is done | Adds the duration to the minor or the major histogram |
+| `iter/task` | Once per second, when `observer/memory.c` asks | Reads the memory counters of the process |
+| `sys_enter_exit_group` | The process is about to end | Reads the counters one last time, for programs that run only a few milliseconds |
+
+* **A fault that waits counts once.** When the kernel has to wait for the disk, it gives up and handles the same fault again. The program keeps the first start time, so the duration includes the wait.
+* **Why not `exceptions:page_fault_user`?** That tracepoint runs only at the start of a fault. It does not tell how long the fault takes, or if it needed the disk.
+* **The counters are spread over the CPUs.** Each CPU keeps its last few changes to itself. Our program adds them up, so the memory is exact to the page. `/proc` is not used.
+* **It is optional.** These hooks need a newer kernel than the rest of the observer. If they cannot be loaded, the observer says so and continues without the `memory` field.
+
+**Example.** The first second of `results/memory/market-data-shm-poll-consumer.json`:
+
+```json
+"memory":{"rss_kb":2292,"file_kb":1380,"anonymous_kb":884,"shared_kb":28,"minor_faults":{"count":338,"p50_us":1.0,"p90_us":2.6,"p99_us":6.1,"max_us":20.5},"major_faults":{"count":0}}
+```
+
+### Check against the kernel
+
+We wrote a small program that touches 20,000 new pages, 5,000 shared pages and 4,000 pages of a file that is not in memory. Then it prints the kernel's own counters (`getrusage` and `/proc/self/status`, used only for this check). The output is in `results/memory/check.txt`.
+
+| | Kernel | Observer |
+| --- | ---: | ---: |
+| Minor faults | 25,000 | 25,002 |
+| Major faults | 4,000 | 4,000 |
+| Anonymous memory | 80,104 KB | 80,104 KB |
+| Shared memory | 20,000 KB | 20,000 KB |
+| File memory | 17,576 KB | 17,640 KB |
+
+The program printed its counters before it ended, and the observer watched it until the end. That most likely explains the 2 extra faults and the extra 64 KB of program code. A typical major fault took 24.6us and a typical minor one 0.5us, so going to the disk costs about 50 times more.
+
+### What it shows
+
+We recorded every consumer again with `run.sh`. The files are in `results/memory/`, because the older ones in `results/` do not have the new field.
+
+| Consumer | System calls | Faults in the first second | Faults after that, before the last second | Most memory | Shared memory |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| market-data `shm` | 43 | 60 | - | 1,608 KB | - |
+| market-data `unix` | 142 | 59 | - | 1,608 KB | 0 KB |
+| market-data `net` | 142 | 60 | - | 1,672 KB | 0 KB |
+| market-data `shm-futex` | 97,568 | 335 | 0 | 2,292 KB | 28 KB |
+| market-data `shm-poll` | 172 | 338 | 0 | 2,292 KB | 28 KB |
+| cpu-intensive `shm` | 43 | 53 | 3 | 1,604 KB | 196 KB |
+| cpu-intensive `unix` | 51 | 100 | 0 | 1,796 KB | 0 KB |
+| cpu-intensive `net` | 10,042 | 51 | 0 | 1,672 KB | 0 KB |
+| io-intensive `shm` | 30,132 | 63 | 0 | 1,624 KB | 4 KB |
+| io-intensive `unix` | 30,110 | 61 | 0 | 1,620 KB | 0 KB |
+| io-intensive `net` | 30,112 | 62 | 0 | 1,684 KB | 0 KB |
+| io-intensive `iovec` | 20,270 | 62 | 0 | 1,688 KB | 0 KB |
+
+There were no major faults: the programs and libraries were already in memory. The original `market-data` runs last only a few milliseconds. The `shm` one gives its shared memory back before it ends, so the observer cannot see it.
+
+**We can now see data arrive through shared memory.** In `cpu-intensive`, the `shm` consumer makes no system calls between its start and its end, more than a minute later. Its memory shows the progress:
+
+![Shared memory of the cpu-intensive shm consumer](plots/shared-memory-cpu-intensive.png)
+
+The queue is one array of 50,000 numbers, about 196 KB. The consumer moves through it, and each time it reaches a part it has not touched yet, there is a page fault. The kernel connects up to 16 pages (64 KB) at once, so 4 faults are enough for all 50,000 messages.
+
+**But faults do not count messages.** In `io-intensive`, the ring of 100 messages fits in one page (4 KB). After the first touch, 10,000 messages go through that page without another fault. Shared memory is cheap for the same reason: the cost is paid once per page, not once per message.
+
+**A fast program should pay this cost before it starts.** A fault stops the program, usually for 1us but up to 57us in these runs, while a message in `--wait=poll` arrives in 0.17us. Our `wait-modes` programs therefore touch all their memory before the first message (`MAP_POPULATE` for the ring, a loop for the array of latencies). It costs about 340 faults at the start, and then there are none while messages arrive. The other 201 faults come after the last message, when the program sorts its results.
+
+### Cost
+
+The test program touched 100,000 new pages, 5 times in each of 2 rounds. The first of the 5 was always slower, so it is left out. Median:
+
+| Setup | Time per page fault | Added |
+| --- | ---: | ---: |
+| No observer | 890 ns | - |
+| Observer on another process | 964 ns | 74 ns |
+| Observer on this process | 1,029 ns | 139 ns |
+
+Page faults are rare in these workloads (about 60 in a whole run), so the cost for them is about 10us in total. Like the system call hooks, these hooks run for every process on the machine.
+
 ## Bonus: message age (tick to consumer)
 
 **What it does.** For socket consumers, the observer measures how old each message is when it arrives: from the moment the producer stamps it until the consumer's `recv` returns. It appears as `message_age` in the `syscalls` list, with the same percentiles as a system call. Messages that could not be measured are counted in `skipped_messages`.
@@ -528,7 +616,7 @@ python3 tools/plot_results.py
 * **Per-CPU counters.** Each CPU updates its own copy without locks, and `main.c` adds them up once per second.
 * **Unmatched exits.** These are calls that were already running when the observer attached, or new threads returning from a `clone()` they never entered. We confirmed the second case with 2 and 8 threads.
 * **Cleanup.** `exit()` never returns, so its start time is deleted when the thread ends. Otherwise the map would slowly fill up.
-* **Two BPF files.** The scheduler part has its own BPF object (`scheduler.bpf.c`), so each file does one job. Its hooks check the thread they receive as an argument, because the current thread is often a different one.
+* **Three BPF files.** The scheduler and the memory part have their own BPF objects (`scheduler.bpf.c` and `memory.bpf.c`), so each file does one job. The scheduler hooks check the thread they receive as an argument, because the current thread is often a different one.
 * **Memory for the histograms.** The memory for all `syscall_latency` rows is reserved when the observer starts, about 11 MB on 20 CPUs. Before, each row was allocated inside the kernel program when its key was first used, which can fail. In an early test, 48 of 100 message ages were lost this way. In all 20 files in `results/`, the percentiles now cover every system call.
 
 ## Limits
@@ -538,6 +626,8 @@ python3 tools/plot_results.py
 * An alert's `runnable_us` comes from the kernel's own counter. As shown in the section about running, blocked and waiting, that counter hides most of the wait after a wake-up on an idle CPU, so `runnable_us` can be too low. The `scheduler` field does not have this problem. Time that the host takes from the virtual machine is not included either.
 * We ran inside a virtual machine. If the host takes the CPU away from it, the observer still counts that time as running.
 * If a thread was already running when the observer attached, its time is counted from its next context switch. `run.sh` avoids this by starting the process paused.
+* Page faults are counted only when a thread of the process causes them itself. If the kernel touches its memory for it from another thread, they are missed.
+* The memory in use is read once per second, so a short peak in between is not seen.
 * Percentiles are rounded up to the end of their bucket, so they can be up to 25% too high.
 * The tracepoints run for every process on the machine, so processes we do not watch also pay a small cost per system call.
 * Message age needs a consumer that reads whole messages with `recv`. It does not cover `shm`, `iovec` (which uses `readv`) or `cpu-intensive` (no timestamp).

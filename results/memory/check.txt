@@ -1,0 +1,46 @@
+== counts
+start
+  kernel: minor 25000 major 4000
+  VmRSS:	  117680 kB
+  RssAnon:	   80104 kB
+  RssFile:	   17576 kB
+  RssShmem:	   20000 kB
+"memory":{"rss_kb":117744,"file_kb":17640,"anonymous_kb":80104,"shared_kb":20000,"minor_faults":{"count":25002,"p50_us":0.5,"p90_us":0.8,"p99_us":12.3,"max_us":114.7},"major_faults":{"count":4000,"p50_us":24.6,"p90_us":28.7,"p99_us":114.7,"max_us":196.6}}}
+"memory":{"rss_kb":117744,"file_kb":17640,"anonymous_kb":80104,"shared_kb":20000,"minor_faults":{"count":0},"major_faults":{"count":0}}}
+"memory":{"rss_kb":117744,"file_kb":17640,"anonymous_kb":80104,"shared_kb":20000,"minor_faults":{"count":0},"major_faults":{"count":0}}}
+== cost, observer on: none
+  1348.1 ns per fault
+  913.8 ns per fault
+  1465.7 ns per fault
+  906.1 ns per fault
+  879.8 ns per fault
+== cost, observer on: other
+  1689.4 ns per fault
+  964.1 ns per fault
+  969.7 ns per fault
+  952.3 ns per fault
+  959.0 ns per fault
+== cost, observer on: self
+  1505.9 ns per fault
+  1038.0 ns per fault
+  1030.1 ns per fault
+  1027.7 ns per fault
+  1018.8 ns per fault
+== cost, observer on: none
+  1320.5 ns per fault
+  893.3 ns per fault
+  886.4 ns per fault
+  882.0 ns per fault
+  886.4 ns per fault
+== cost, observer on: other
+  1540.6 ns per fault
+  963.3 ns per fault
+  970.3 ns per fault
+  960.6 ns per fault
+  966.0 ns per fault
+== cost, observer on: self
+  1575.3 ns per fault
+  1042.5 ns per fault
+  1050.9 ns per fault
+  1026.3 ns per fault
+  1027.8 ns per fault
