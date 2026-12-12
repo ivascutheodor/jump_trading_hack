@@ -6,7 +6,6 @@ Needs matplotlib. Usage: python3 tools/plot_results.py
 
 import json
 import math
-import statistics
 from pathlib import Path
 from statistics import median
 
@@ -500,7 +499,7 @@ def plot_tool_cost():
              "perf": "perf trace -s", "strace": "strace -c"}
     figure, panel = plt.subplots(figsize=(9, 3.2), layout="constrained")
     for row, tool in enumerate(names):
-        value = statistics.median(times[tool])
+        value = median(times[tool])
         panel.barh(row, value, 0.55,
                    color="#257de0" if tool == "observer" else "#9aa3ad")
         panel.annotate(f"{value:,.0f} ns", (value, row), (6, 0),
