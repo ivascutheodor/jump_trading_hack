@@ -4,6 +4,7 @@
 #   ipc:      shm | unix | net | iovec (vectored TCP, io-intensive only)
 #             shm-futex | shm-poll (our wait-modes programs, not io-intensive)
 #   role:     consumer (default) | producer
+# Options for the observer: OBSERVER_OPTIONS="--io --alert-us 1000" ./run.sh ...
 # Output:     results/<workload>-<ipc>-<role>.json (one JSON object per line)
 
 set -euo pipefail
@@ -82,7 +83,7 @@ cleanup() {
 	kill -CONT "${pids[@]}" 2>/dev/null || true
 	# The observer runs as root, so stop it directly instead of its sudo.
 	[ -z "$target" ] ||
-		$sudo pkill -f "^$bin/observer/observer $target( |\$)" || true
+		$sudo pkill -f "^$bin/observer/observer (.* )?$target( |\$)" || true
 	wait 2>/dev/null || true
 	rm -f "$log"
 }
@@ -114,7 +115,7 @@ start() {
 	bash -c 'kill -STOP $$; exec "$@"' bash "${command[@]}" >/dev/null &
 	target=$!
 	pids+=("$target")
-	$sudo "$bin/observer/observer" "$target" $layout >"$out" 2>"$log" &
+	$sudo "$bin/observer/observer" ${OBSERVER_OPTIONS:-} "$target" $layout >"$out" 2>"$log" &
 	observer=$!
 
 	until grep -q "^Watching PID" "$log"; do

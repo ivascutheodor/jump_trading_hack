@@ -13,6 +13,7 @@
 #include <bpf/libbpf.h>
 
 #include "alerts.h"
+#include "io.h"
 #include "latency.h"
 #include "memory.h"
 #include "observer.h"
@@ -43,6 +44,7 @@ static const struct message_layout message_layouts[] = {
 static const struct option options[] = {
 	{"alert-us", required_argument, NULL, 'a'},
 	{"duration", required_argument, NULL, 'd'},
+	{"io", no_argument, NULL, 'i'},
 	{0},
 };
 
@@ -71,7 +73,7 @@ static int parse_number(const char *str, long min, long max, long *value)
 static int usage(const char *program)
 {
 	fprintf(stderr,
-		"Usage: %s [--alert-us N] [--duration SECONDS] PID [unix|net]\n",
+		"Usage: %s [--alert-us N] [--duration SECONDS] [--io] PID [unix|net]\n",
 		program);
 	return 1;
 }
@@ -141,7 +143,8 @@ static int read_totals(const struct bpf_map *stats_map,
 static void print_sample(pid_t pid, const struct syscall_stats *stats,
 			 const struct latency_reader *latency,
 			 const struct scheduler_reader *scheduler,
-			 const struct memory_reader *memory)
+			 const struct memory_reader *memory,
+			 const struct io_reader *io)
 {
 	unsigned long long calls = 0;
 	int bucket;
@@ -174,6 +177,10 @@ static void print_sample(pid_t pid, const struct syscall_stats *stats,
 		printf(",\"memory\":");
 		memory_print(memory);
 	}
+	if (io) {
+		printf(",\"io\":");
+		io_print(io);
+	}
 	printf("}\n");
 	fflush(stdout);
 }
@@ -186,12 +193,13 @@ int main(int argc, char **argv)
 	struct latency_reader latency = {0};
 	struct scheduler_reader *scheduler = NULL;
 	struct memory_reader *memory = NULL;
+	struct io_reader *io = NULL;
 	struct observer_bpf *skel = NULL;
 	struct alerts alerts = {0};
 	struct timespec next_sample;
 	struct stat pid_namespace;
 	long pid, alert_us = 0, duration = 0, samples = 0;
-	bool target_gone = false;
+	bool target_gone = false, watch_io = false;
 	int args, opt;
 	int ret = 1;
 	int num_cpus;
@@ -200,12 +208,17 @@ int main(int argc, char **argv)
 	/*
 	 * --alert-us N: report each system call slower than N microseconds.
 	 * --duration N: stop after N seconds.
+	 * --io: report reads and writes for each file, socket or pipe.
 	 */
 	while ((opt = getopt_long(argc, argv, "", options, NULL)) != -1) {
 		if (opt == 'a' && !parse_number(optarg, 0, INT_MAX, &alert_us))
 			continue;
 		if (opt == 'd' && !parse_number(optarg, 1, INT_MAX, &duration))
 			continue;
+		if (opt == 'i') {
+			watch_io = true;
+			continue;
+		}
 		return usage(argv[0]);
 	}
 
@@ -289,6 +302,15 @@ int main(int argc, char **argv)
 		fprintf(stderr, "Page faults and memory are not available: %s\n",
 			strerror(-err));
 
+	if (watch_io) {
+		err = io_start(&io, pid, &pid_namespace, num_cpus);
+		if (err) {
+			fprintf(stderr, "Failed to start the I/O programs: %s\n",
+				strerror(-err));
+			goto out;
+		}
+	}
+
 	err = alerts_start(&alerts, skel->maps.alerts);
 	if (err) {
 		fprintf(stderr, "Failed to open the alert ring buffer: %s\n",
@@ -326,6 +348,8 @@ int main(int argc, char **argv)
 			err = scheduler_sample(scheduler);
 		if (!err && memory)
 			err = memory_sample(memory);
+		if (!err && io)
+			err = io_sample(io);
 		if (err) {
 			fprintf(stderr, "Failed to read stats: %s\n",
 				strerror(-err));
@@ -334,7 +358,7 @@ int main(int argc, char **argv)
 		delta = current;
 		stats_sub(&delta, &previous);
 		previous = current;
-		print_sample(pid, &delta, &latency, scheduler, memory);
+		print_sample(pid, &delta, &latency, scheduler, memory, io);
 
 		if (target_gone) {
 			fprintf(stderr, "PID %ld has exited.\n", pid);
@@ -347,6 +371,7 @@ int main(int argc, char **argv)
 
 out:
 	alerts_stop(&alerts);
+	io_stop(io);
 	memory_stop(memory);
 	scheduler_stop(scheduler);
 	latency_destroy(&latency);

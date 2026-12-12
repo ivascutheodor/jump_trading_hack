@@ -77,6 +77,25 @@ genrule(
     cmd = SET_PATH + BPFTOOL + " gen skeleton $(location :memory_bpf_o) > $@",
 )
 
+genrule(
+    name = "io_bpf_o",
+    srcs = [
+        "io.bpf.c",
+        "io_stats.h",
+        "target.bpf.h",
+        ":vmlinux_h",
+    ],
+    outs = ["io.bpf.o"],
+    cmd = "clang -g -O2 -target bpf -I$(RULEDIR) -c $(location io.bpf.c) -o $@",
+)
+
+genrule(
+    name = "io_skel_h",
+    srcs = [":io_bpf_o"],
+    outs = ["io.skel.h"],
+    cmd = SET_PATH + BPFTOOL + " gen skeleton $(location :io_bpf_o) > $@",
+)
+
 # Table of syscall names for this architecture, from the system headers
 genrule(
     name = "syscall_names_h",
@@ -96,6 +115,7 @@ genrule(
 cc_library(
     name = "observer_skel",
     hdrs = [
+        ":io_skel_h",
         ":memory_skel_h",
         ":observer_skel_h",
         ":scheduler_skel_h",
@@ -109,6 +129,9 @@ cc_binary(
     srcs = [
         "alerts.c",
         "alerts.h",
+        "io.c",
+        "io.h",
+        "io_stats.h",
         "latency.c",
         "latency.h",
         "main.c",
