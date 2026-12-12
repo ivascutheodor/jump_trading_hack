@@ -249,6 +249,8 @@ One run sends only 100 messages and takes a few milliseconds, so we ran each soc
 
 ![Message age in market-data over 10 runs per variant](plots/message-age-market-data.png)
 
+Each row is one run, with the lowest p50 at the top. A single dot means that the typical and the oldest message are in the same histogram bucket.
+
 <details>
 <summary>Exact values, in microseconds</summary>
 
@@ -277,10 +279,12 @@ We ran each socket variant 3 times, with 10,000 messages per run.
 
 ![Message age in io-intensive, second by second](plots/message-age-io-intensive.png)
 
+The observer knows only the histogram bucket of each age, so the chart shows the whole bucket. The line is the exact age that the consumer logged itself. It passes through the observer's bucket in every second of all 6 runs.
+
 * **UNIX sockets: the age stays at about 0.1 s.** The consumer handles only about 1,500 messages per second because of `fsync`. The small socket buffer fills up and `send` makes the producer wait. About 175 messages wait in the socket at any time (1,500 per second x 0.117 s).
 * **TCP: the age grows by about 1 s every second.** The kernel buffers hold all 10,000 messages, so the producer finishes in the first second and the last messages are about 6.5 s old. A bigger buffer does not deliver prices sooner. It only lets them get older.
 
-**Check against the consumer.** The `io-intensive` consumers also log the age of every message themselves (the circles in the chart):
+**Check against the consumer.** The `io-intensive` consumers also log the age of every message themselves (the line in the chart). The oldest message of each run:
 
 | IPC | Run | Measured | Skipped | Observer max | Consumer's own max |
 | --- | ---: | ---: | ---: | ---: | ---: |

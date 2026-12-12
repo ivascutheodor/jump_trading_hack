@@ -5,6 +5,7 @@ Needs matplotlib. Usage: python3 tools/plot_results.py
 """
 
 import json
+import math
 from pathlib import Path
 from statistics import median
 
@@ -37,6 +38,7 @@ MAIN_CALLS = {
 }
 
 ROLE_COLORS = {"consumer": "#257de0", "producer": "#f47230"}
+IPC_NAMES = {"unix": "UNIX socket", "net": "TCP"}
 IPC_COLORS = {"unix": "#257de0", "net": "#f47230"}
 # Time running, blocked and waiting for a CPU.
 STATES = {
@@ -274,58 +276,86 @@ def plot_cpu_over_time():
 
 
 def plot_age_market_data():
-    """p50 and maximum message age of every market-data run."""
-    figure, axis = plt.subplots(figsize=(9, 4.2), layout="constrained")
-    for side, ipc in zip((-1, 1), IPC_COLORS):
-        for run, samples in enumerate(load_age_runs("market-data", ipc), 1):
-            age = message_ages(samples)[0]  # 100 messages fit in one second
-            x = run + side * 0.17
-            axis.plot([x, x], [age["p50_us"], age["max_us"]], linewidth=2,
-                      color=IPC_COLORS[ipc], alpha=0.45, zorder=1)
-            axis.scatter(x, age["p50_us"], s=45, color=IPC_COLORS[ipc],
-                         label=ipc if run == 1 else None, zorder=2)
-
-    axis.set_xticks(range(1, 11))
-    axis.set_xlabel("run")
-    axis.set_ylim(0, None)
-    axis.set_ylabel("age in microseconds")
-    axis.tick_params(length=0)
-    axis.grid(axis="y")
-    figure.suptitle("market-data: age of the messages when the consumer "
-                    "receives them\n(dot: p50, line: up to the maximum)",
-                    fontsize=12)
-    figure.legend(ncols=2, frameon=False, loc="outside lower center")
+    """p50 and maximum message age of every market-data run, fastest first."""
+    figure, panels = plt.subplots(1, 2, sharex=True, figsize=(10, 4.6),
+                                  layout="constrained")
+    for panel, ipc in zip(panels, IPC_NAMES):
+        ages = [(run, message_ages(samples)[0])  # 100 messages fit in 1 second
+                for run, samples in enumerate(load_age_runs("market-data", ipc), 1)]
+        ages.sort(key=lambda item: (item[1]["p50_us"], item[1]["max_us"]))
+        for row, (_, age) in enumerate(ages):
+            p50, oldest = age["p50_us"], age["max_us"]
+            panel.plot([p50, oldest], [row, row], color="#c9c9c9", linewidth=2,
+                       zorder=1)
+            # When both values are equal, the p50 dot covers the other one.
+            for value, name in ((oldest, "p99"), (p50, "p50")):
+                panel.scatter(value, row, s=60, zorder=2,
+                              color=PERCENTILE_COLORS[name])
+            text = f"{p50:.0f}" if p50 == oldest else f"{p50:.0f} to {oldest:.0f}"
+            panel.annotate(text, (oldest, row), (8, 0),
+                           textcoords="offset points", va="center",
+                           fontsize=8, color=MUTED)
+        panel.set_yticks(range(len(ages)), [f"run {run}" for run, _ in ages],
+                         color=TEXT)
+        panel.invert_yaxis()
+        panel.set_title(IPC_NAMES[ipc], fontsize=11)
+        panel.set_xlim(0, 400)
+        panel.set_xlabel("age in microseconds")
+        panel.tick_params(length=0)
+        panel.grid(axis="x")
+    handles = [plt.Line2D([], [], linestyle="", marker="o", markersize=7.5,
+                          color=PERCENTILE_COLORS[name]) for name in ("p50", "p99")]
+    figure.legend(handles, ["typical message (p50)", "oldest message"], ncols=2,
+                  frameon=False, loc="outside lower center")
+    figure.suptitle("market-data: how old a message is when it arrives",
+                    fontsize=13)
     save(figure, "message-age-market-data.png")
 
 
+def bucket_range(top_us):
+    """Return both ends, in seconds, of the histogram bucket ending at top_us."""
+    top_ns = top_us * 1000
+    width_ns = 2 ** (int(math.log2(top_ns - 100)) - 2)  # 4 per power of two
+    return (top_ns - width_ns) / 1e9, top_ns / 1e9
+
+
 def plot_age_io():
-    """Per-second p50 of the message age in io-intensive, against the time
-    the consumer measured itself."""
-    figure, panels = plt.subplots(1, 2, figsize=(10, 4.2),
-                                  layout="constrained")
-    for panel, ipc in zip(panels, IPC_COLORS):
-        runs = load_age_runs("io-intensive", ipc)
-        for run, samples in enumerate(runs, 1):
+    """Message age in io-intensive: the observer against the consumer's log."""
+    figure, axis = plt.subplots(figsize=(9, 4.6), layout="constrained")
+    for ipc, name in IPC_NAMES.items():
+        color = IPC_COLORS[ipc]
+        for run, samples in enumerate(load_age_runs("io-intensive", ipc), 1):
             latency_file = (AGE_RESULTS /
                             f"io-intensive-{ipc}-{run}-consumer-latency-ns.txt")
             latencies = [int(value) for value in latency_file.read_text().split()]
-            observer = [age["p50_us"] / 1000 for age in message_ages(samples)]
-            own = own_p50_per_second(samples, latencies)
-            seconds = range(1, len(observer) + 1)
-            panel.plot(seconds, observer, marker="o", color=IPC_COLORS[ipc],
-                       label="observer" if run == 1 else None)
-            panel.scatter(seconds, own, s=60, facecolors="none",
-                          edgecolors=TEXT, zorder=3,
-                          label="consumer's own clock" if run == 1 else None)
-        panel.set_title(f"{ipc} ({len(runs)} runs)", fontsize=11)
-        panel.set_xlabel("second of the run")
-        panel.set_ylim(0, panel.get_ylim()[1] * 1.05)
-        panel.tick_params(length=0)
-        panel.grid(axis="y")
-        panel.legend(frameon=False, loc="lower right")
-    panels[0].set_ylabel("p50 age in milliseconds")
-    figure.suptitle("io-intensive: age of the messages received in each second",
-                    fontsize=12)
+            own = [p50 / 1000 for p50 in own_p50_per_second(samples, latencies)]
+            seconds = range(1, len(own) + 1)
+            axis.plot(seconds, own, color=color, linewidth=2, marker="o",
+                      markersize=5, zorder=3)
+            if run > 1:
+                continue  # the buckets of the other runs are nearly the same
+            for second, age in zip(seconds, message_ages(samples)):
+                low, high = bucket_range(age["p50_us"])
+                axis.bar(second, high - low, 0.3, bottom=low, color=color,
+                         alpha=0.3, zorder=2)
+        axis.annotate(f"{name}: {own[-1]:.1f} s", (seconds[-1], own[-1]),
+                      (16, 0), textcoords="offset points", va="center")
+
+    axis.set_xlim(0.6, 8)
+    axis.set_xticks(range(1, 8))
+    axis.set_ylim(0, 7)
+    axis.set_xlabel("second of the run")
+    axis.set_ylabel("typical age (p50) in seconds")
+    axis.tick_params(length=0)
+    axis.grid(axis="y")
+    handles = [plt.Rectangle((0, 0), 1, 1, color=MUTED, alpha=0.3),
+               plt.Line2D([], [], color=MUTED, linewidth=2, marker="o",
+                          markersize=5)]
+    figure.legend(handles, ["observer (histogram bucket of the p50)",
+                            "consumer's own log, 3 runs"],
+                  ncols=2, frameon=False, loc="outside lower center")
+    figure.suptitle("io-intensive: how old the messages are when they arrive",
+                    fontsize=13)
     save(figure, "message-age-io-intensive.png")
 
 
