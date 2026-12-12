@@ -231,3 +231,24 @@ Your solution is evaluated based on:
 * [libbpf-bootstrap](https://github.com/libbpf/libbpf-bootstrap) - minimal eBPF examples
 * [BPF map types](https://docs.kernel.org/bpf/maps.html)
 * [Tracepoints list](https://docs.kernel.org/trace/events.html): `sudo cat /sys/kernel/tracing/available_events`
+
+## Our solution: how to run it
+
+The results and their explanations are in [REPORT.md](REPORT.md). Build everything with `bazel build //...`, then:
+
+```console
+./run.sh <workload> <ipc> [role]          # one run, output in results/<workload>-<ipc>-<role>.json
+sudo bazel-bin/observer/observer [options] PID [unix|net]
+```
+
+The observer prints one JSON line per second and stops by itself when the process exits. `unix` or `net` also measures the age of the received messages. Options, all off by default:
+
+| Option | What it adds |
+| --- | --- |
+| `--alert-us N` | One JSON line, as soon as it happens, for each system call slower than N microseconds, with how long it waited for a CPU and how often it slept (ring buffer) |
+| `--top N` | With `--alert-us`: the N slowest of those calls in each second, as `slowest` |
+| `--duration SECONDS` | Stop after this many seconds |
+| `--io` | Reads, writes and `fsync` for each file, socket and pipe |
+| `--blkio` | How long the disks take to serve each request: reads, writes and flushes (whole machine) |
+
+**Cold start against warm start.** `sudo tools/warmup.sh [ROUNDS]` runs the `market-data` `net` consumer right after emptying the page cache, then again warm, ROUNDS times (default 5). The output goes to `results/warmup/{cold,warm}-N.json`. The results are in the REPORT section "Bonus: cold start against warm start".
