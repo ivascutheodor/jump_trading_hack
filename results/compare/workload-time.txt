@@ -1,0 +1,17 @@
+none 12 ms
+observer 18 ms
+bpftrace 19 ms
+perf 191 ms
+strace 1625 ms
+none 10 ms
+observer 19 ms
+bpftrace 19 ms
+perf 192 ms
+strace 1564 ms
+none 10 ms
+observer 19 ms
+bpftrace 15 ms
+perf 187 ms
+strace 1610 ms
+strace-wall 1559 ms
+bpftrace-pid 17 ms

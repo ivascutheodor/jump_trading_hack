@@ -23,6 +23,7 @@ Besides the required metrics, we added:
 | [Cold start against warm start](#bonus-cold-start-against-warm-start) | A cold start costs about 2 ms of disk reads before the first message. Warming up removes it. |
 | [Latency alerts through a ring buffer](#bonus-latency-alerts-through-a-ring-buffer) | One line for each slow call, with the reason. On a busy machine, a `write` took 7.9 ms, and 6.6 ms of it was waiting for a CPU. |
 | [Cost of the observer](#bonus-cost-of-the-observer) | About 0.19us per system call, roughly 300 times less than `strace`. |
+| [Comparison with strace, perf and bpftrace](#bonus-comparison-with-strace-perf-and-bpftrace) | The same counts as `strace`, about 250 times cheaper. `perf trace` costs 29 times more than we do and loses events. |
 | [Live dashboard](#bonus-live-dashboard) | Shows all of this in a window while the programs run, except the alerts. |
 | [Plotting script](#bonus-plotting-script) | Draws every chart in this report from `results/`. |
 | [Changes to `run.sh`](#changes-to-runsh) | The observer now sees short programs from their first system call. |
@@ -726,6 +727,83 @@ The scheduler part does not run on system calls, so it adds nothing measurable t
 
 This is about 0.14us per context switch for the observed process, and 0.1us for every other process. We did not measure the cost of the message age hooks, which run only on `recvfrom`.
 
+## Bonus: comparison with strace, perf and bpftrace
+
+**What we compared.** Linux already has tools that can watch system calls. We gave four of them the same job, counting and timing every system call of one process:
+
+| Tool | How we ran it | How it works |
+| --- | --- | --- |
+| Our observer | `observer PID` | eBPF programs count inside the kernel. Once per second we read the totals. |
+| `bpftrace` 0.20 | a short script with a duration histogram for each call | The same idea as ours, written in a small script language. |
+| `perf trace` 6.8 | `perf trace -s -p PID` | The kernel sends every event to `perf`, which counts them. |
+| `strace` 6.8 | `strace -f -c -p PID` | Stops the process at the start and at the end of every call. |
+
+The output is in `results/compare/`.
+
+### Cost per call
+
+This is a loop of 1,000,000 calls (20,000 with `strace`, because it is so slow). Each value is the median of 10 loops, or 5 in the last column.
+
+| Tool | `getppid` | `read` of 1 byte | `getppid` in a process that is **not** watched |
+| --- | ---: | ---: | ---: |
+| No tool | 73 ns | 99 ns | 75 ns |
+| `bpftrace` | 251 ns | 282 ns | 139 ns |
+| **Our observer** | **283 ns** | **317 ns** | **177 ns** |
+| Our observer with `--io` | 282 ns | 534 ns | not measured |
+| `perf trace -s` | 6,239 ns | 5,570 ns | 82 ns |
+| `strace -c` | 52,360 ns | 51,834 ns | 74 ns |
+
+![Time per call with each tool](plots/tool-cost.png)
+
+* **We add about 210 ns to each call. `perf trace` adds about 6,200 ns and `strace` about 52,300 ns.** That is 29 and 249 times more.
+* **`bpftrace` is slightly cheaper than we are,** by about 32 ns per call. It does less at each call: our observer also checks the PID namespace, keeps more detailed histograms, counts errors and can look for slow calls.
+* **We are the most expensive for processes that we do not watch.** Our programs run at every system call of the machine and first have to check which process it is. This adds about 102 ns, against 65 ns for `bpftrace`. `perf` and `strace` attach to one process, so the others pay almost nothing. On a machine with many busy processes, this is our main disadvantage.
+
+These numbers are a little higher than in the section above (283 ns against 262 ns), because they were measured later, with a newer version of the observer.
+
+### The same workload with each tool
+
+We ran the `io-intensive` `net` consumer with each tool attached before its first call. Here `updates.log` is in memory, so `fsync` is almost free and the run time shows the cost of the tools instead of the speed of the disk. The time is the median of 3 runs. The counts are from the last run of each tool.
+
+| Tool | Run time | `write` | `recvfrom` | `fsync` | All calls |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| No tool | 10 ms | - | - | - | - |
+| Our observer | 19 ms | 10,066 | 10,002 | 10,001 | 30,111 |
+| `bpftrace` | 19 ms | 10,066 | 10,002 | 10,001 | 30,107 |
+| `perf trace -s` | 191 ms | 10,042 | 9,945 | 9,971 | 30,001 |
+| `strace -c` | 1,610 ms | 10,066 | 10,003 | 10,001 | 30,112 |
+
+* **Our counts are right.** They match `strace` for every system call except `recvfrom`, where there is one more. Each tool watched its own run, and TCP sometimes delivers a message in two parts, so this number changes a little between runs.
+* **`bpftrace` misses 4 calls** because we selected the process by its name. The first 4 calls (3 `rt_sigaction` and the `execve`) happen while the process is still called `bash`.
+* **`perf` loses events.** It has to carry every event out of the kernel, and at this speed it cannot keep up: about 110 of the 30,111 calls are missing. In the loop of 5,000,000 calls it lost between 4,000 and 27,000, and only one of the 4 results has a warning about it. We count inside the kernel, so there is nothing to lose on the way.
+* **`strace` also changes what it measures.** A `write` takes 0.3us (the median in our observer). `strace -c` reports 10us, and `strace -c -w` reports 25us. Most of this is the cost of stopping the process, not of the call.
+* **With the real disk, the difference is smaller.** A run then takes about 7 s, so even the 1.6 s of `strace` is hidden behind the waiting. It matters for programs that make many fast calls, such as a market data consumer.
+
+### What each tool can show
+
+This compares the commands above, not everything the tools can do. `bpftrace` is a language, so most of these could be added by writing a script, and `perf` has other commands for some of them.
+
+| | Our observer | `bpftrace` script | `perf trace -s` | `strace -c` |
+| --- | --- | --- | --- | --- |
+| Number of calls and errors | yes | calls only | yes | yes |
+| How long calls take | p50, p90, p99, max | histogram, each bucket twice as wide as the last | min, average, max | average |
+| Output while the process runs | every second, JSON | at the end | at the end | at the end |
+| Running, blocked, waiting for a CPU | yes | no | no | no |
+| Page faults and memory | yes | no | no | no |
+| Reads and writes per file or socket | yes, with `--io` | no | no | no |
+| Age of each market data message | yes | no | no | no |
+| Arguments of each call | no | no | yes, without `-s` | yes, without `-c` |
+| Works with the PID shown inside WSL | yes | **no** | yes | yes |
+
+The last line was a surprise. When we selected the process with `pid == PID` in `bpftrace`, it reported nothing at all. WSL runs Ubuntu in its own PID namespace, so the process has a different number in the kernel. Our observer handles this (see the design notes), and the process name works in `bpftrace`.
+
+### Which one to use
+
+* **`strace`** to find out why a program fails. It shows every call with its arguments and needs no preparation. Never on a program whose speed matters.
+* **`perf trace`** for a quick look at one process, when a few microseconds per call and some lost events are acceptable.
+* **`bpftrace`** to answer one new question quickly. It is as cheap as our observer, but you write the script and read its text output.
+* **Our observer** to watch one process all the time: low cost, exact counts, and the system calls, the scheduler, memory and messages together, once per second.
+
 ## Bonus: live dashboard
 
 The JSON lines are exact, but hard to follow while a program runs. The dashboard draws them as they arrive, so changes are visible within a second or two.
@@ -785,7 +863,7 @@ python3 tools/plot_results.py
 * **Per-CPU counters.** Each CPU updates its own copy without locks, and `main.c` adds them up once per second.
 * **Unmatched exits.** These are calls that were already running when the observer attached, or new threads returning from a `clone()` they never entered. We confirmed the second case with 2 and 8 threads.
 * **Cleanup.** `exit()` never returns, so its start time is deleted when the thread ends. Otherwise the map would slowly fill up.
-* **Four BPF files.** The scheduler, the memory and the I/O part have their own BPF objects (`scheduler.bpf.c`, `memory.bpf.c` and `io.bpf.c`), so each file does one job. The scheduler hooks check the thread they receive as an argument, because the current thread is often a different one.
+* **Five BPF files.** The scheduler, the memory, the I/O and the disk part have their own BPF objects (`scheduler.bpf.c`, `memory.bpf.c`, `io.bpf.c` and `blkio.bpf.c`), so each file does one job. The scheduler hooks check the thread they receive as an argument, because the current thread is often a different one.
 * **Memory for the histograms.** The memory for all `syscall_latency` rows is reserved when the observer starts, about 11 MB on 20 CPUs. Before, each row was allocated inside the kernel program when its key was first used, which can fail. In an early test, 48 of 100 message ages were lost this way. In all 20 files in `results/`, the percentiles now cover every system call.
 
 ## Limits
@@ -800,5 +878,5 @@ python3 tools/plot_results.py
 * The memory in use is read once per second, so a short peak in between is not seen.
 * `--blkio` measures every disk of the machine, not one process, because the kernel often sends the requests for a process from its own threads. It also counts only from the moment the driver gets the request, so time spent in the block layer's queue is not included.
 * Percentiles are rounded up to the end of their bucket, so they can be up to 25% too high.
-* The tracepoints run for every process on the machine, so processes we do not watch also pay a small cost per system call.
+* The tracepoints run for every process on the machine, so processes we do not watch also pay about 0.1us per system call.
 * Message age needs a consumer that reads whole messages with `recv`. It does not cover `shm`, `iovec` (which uses `readv`) or `cpu-intensive` (no timestamp).

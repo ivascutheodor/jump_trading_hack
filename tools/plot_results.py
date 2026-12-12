@@ -6,6 +6,7 @@ Needs matplotlib. Usage: python3 tools/plot_results.py
 
 import json
 import math
+import statistics
 from pathlib import Path
 from statistics import median
 
@@ -488,6 +489,34 @@ def plot_io():
     save(figure, "io-per-resource.png")
 
 
+def plot_tool_cost():
+    """Time per getppid call with each tracing tool attached."""
+    times = {}
+    for line in (RESULTS / "compare" / "cost.txt").read_text().splitlines():
+        tool, call, watched, *values = line.split()
+        if call == "getppid" and watched == "self":
+            times.setdefault(tool, []).extend(map(float, values))
+    names = {"none": "no tool", "bpftrace": "bpftrace", "observer": "our observer",
+             "perf": "perf trace -s", "strace": "strace -c"}
+    figure, panel = plt.subplots(figsize=(9, 3.2), layout="constrained")
+    for row, tool in enumerate(names):
+        value = statistics.median(times[tool])
+        panel.barh(row, value, 0.55,
+                   color="#257de0" if tool == "observer" else "#9aa3ad")
+        panel.annotate(f"{value:,.0f} ns", (value, row), (6, 0),
+                       textcoords="offset points", va="center", color=MUTED)
+    panel.set_yticks(range(len(names)), names.values(), color=TEXT)
+    panel.invert_yaxis()
+    panel.set_xscale("log")
+    panel.set_xlim(10, 200000)
+    panel.xaxis.set_major_formatter(FuncFormatter(lambda x, _: f"{x:,.0f}"))
+    panel.xaxis.set_minor_locator(NullLocator())
+    panel.tick_params(length=0)
+    panel.grid(axis="x")
+    panel.set_title("Time per getppid call, in nanoseconds (log scale)", fontsize=12)
+    save(figure, "tool-cost.png")
+
+
 def main():
     for workload in VARIANTS:
         plot_histograms(workload)
@@ -499,6 +528,7 @@ def main():
     plot_wait_modes()
     plot_shared_memory()
     plot_io()
+    plot_tool_cost()
 
 
 if __name__ == "__main__":
