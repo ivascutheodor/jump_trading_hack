@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 #include <linux/types.h>
@@ -107,6 +108,7 @@ int main(int argc, char **argv)
 	struct syscall_stats prev = {0}, cur, delta;
 	struct syscall_stats *percpu = NULL;
 	struct observer_bpf *skel = NULL;
+	struct stat pidns;
 	int ret = 1;
 	int ncpus;
 	pid_t pid;
@@ -124,6 +126,12 @@ int main(int argc, char **argv)
 		return 1;
 	}
 
+	/* The PID argument is relative to the observer's PID namespace. */
+	if (stat("/proc/self/ns/pid", &pidns)) {
+		perror("Cannot read the PID namespace");
+		return 1;
+	}
+
 	percpu = calloc(ncpus, sizeof(*percpu));
 	if (!percpu) {
 		perror("calloc");
@@ -136,6 +144,8 @@ int main(int argc, char **argv)
 		goto out;
 	}
 	skel->rodata->target_tgid = pid;
+	skel->rodata->pidns_dev = pidns.st_dev;
+	skel->rodata->pidns_ino = pidns.st_ino;
 
 	err = observer_bpf__load(skel);
 	if (!err)

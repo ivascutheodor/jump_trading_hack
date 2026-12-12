@@ -7,7 +7,10 @@
 
 char LICENSE[] SEC("license") = "Dual BSD/GPL";
 
+/* Target PID and the PID namespace it belongs to; set before load. */
 const volatile __u32 target_tgid;
+const volatile __u64 pidns_dev;
+const volatile __u64 pidns_ino;
 
 /* Syscall entry time per thread */
 struct {
@@ -24,9 +27,19 @@ struct {
 	__type(value, struct syscall_stats);
 } stats SEC(".maps");
 
-static __always_inline bool is_target(__u64 pid_tgid)
+/*
+ * bpf_get_current_pid_tgid() returns global PIDs. They differ from the PIDs
+ * user space sees inside a PID namespace (containers, WSL), so compare the
+ * PID as seen from the observer's own namespace.
+ */
+static __always_inline bool is_target(void)
 {
-	return (pid_tgid >> 32) == target_tgid;
+	struct bpf_pidns_info ns = {};
+
+	if (bpf_get_ns_current_pid_tgid(pidns_dev, pidns_ino, &ns, sizeof(ns)))
+		return false;
+
+	return ns.tgid == target_tgid;
 }
 
 static __always_inline struct syscall_stats *this_cpu_stats(void)
@@ -53,24 +66,50 @@ static __always_inline __u32 duration_bucket(__u64 ns)
 SEC("tracepoint/raw_syscalls/sys_enter")
 int on_sys_enter(void *ctx)
 {
-	/*
-	 * TODO 2: If the current thread belongs to target_tgid, store the
-	 * entry timestamp (bpf_ktime_get_ns()) in syscall_start, keyed by
-	 * pid_tgid. Increment start_failures if the update fails.
-	 */
+	struct syscall_stats *s;
+	__u64 pid_tgid, now;
+
+	if (!is_target())
+		return 0;
+
+	pid_tgid = bpf_get_current_pid_tgid();
+	now = bpf_ktime_get_ns();
+	if (bpf_map_update_elem(&syscall_start, &pid_tgid, &now, BPF_ANY)) {
+		s = this_cpu_stats();
+		if (s)
+			s->start_failures++;
+	}
 	return 0;
 }
 
 SEC("tracepoint/raw_syscalls/sys_exit")
 int on_sys_exit(struct trace_event_raw_sys_exit *ctx)
 {
-	/*
-	 * TODO 3: For target threads:
-	 *  - look up the entry timestamp; if missing, increment unmatched_exits
-	 *  - compute the duration, delete the entry from syscall_start
-	 *  - increment the matching duration_hist bucket
-	 *  - increment errors if ctx->ret < 0
-	 */
+	struct syscall_stats *s;
+	__u64 pid_tgid, duration;
+	__u64 *start;
+
+	if (!is_target())
+		return 0;
+
+	s = this_cpu_stats();
+	if (!s)
+		return 0;
+
+	pid_tgid = bpf_get_current_pid_tgid();
+	start = bpf_map_lookup_elem(&syscall_start, &pid_tgid);
+	if (!start) {
+		/* The call was already running when the observer attached. */
+		s->unmatched_exits++;
+		return 0;
+	}
+
+	duration = bpf_ktime_get_ns() - *start;
+	bpf_map_delete_elem(&syscall_start, &pid_tgid);
+
+	s->duration_hist[duration_bucket(duration)]++;
+	if (ctx->ret < 0)
+		s->errors++;
 	return 0;
 }
 
