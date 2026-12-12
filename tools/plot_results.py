@@ -12,7 +12,7 @@ import matplotlib
 
 matplotlib.use("Agg")  # Write image files, no window needed.
 import matplotlib.pyplot as plt
-from matplotlib.ticker import FuncFormatter, NullLocator
+from matplotlib.ticker import FuncFormatter, MaxNLocator, NullLocator
 
 ROOT = Path(__file__).resolve().parent.parent
 RESULTS = ROOT / "results"
@@ -38,6 +38,12 @@ MAIN_CALLS = {
 
 ROLE_COLORS = {"consumer": "#257de0", "producer": "#f47230"}
 IPC_COLORS = {"unix": "#257de0", "net": "#f47230"}
+# Time running, blocked and waiting for a CPU.
+STATES = {
+    "running": ("running_us", "#257de0"),
+    "blocked": ("blocked_us", "#d5d5d5"),
+    "waiting for a CPU": ("runnable_us", "#ec4647"),
+}
 PERCENTILE_COLORS = {"p50": "#00b894", "p99": "#6a4ce2"}
 TEXT, MUTED, GRID = "#191919", "#666666", "#e4e4e4"
 
@@ -106,6 +112,13 @@ def own_p50_per_second(samples, latencies_ns):
 def short_number(count):
     """Keep the labels of neighbouring bars apart: 18,499 becomes 18.5k."""
     return f"{count / 1000:.3g}k" if count >= 1000 else str(count)
+
+
+def format_time(microseconds):
+    """Return a short text such as 3.9 ms or 8.2 s."""
+    if microseconds < 1e6:
+        return f"{microseconds / 1e3:.1f} ms"
+    return f"{microseconds / 1e6:.1f} s"
 
 
 def save(figure, name):
@@ -197,6 +210,69 @@ def plot_percentiles():
     save(figure, "percentiles-io-intensive.png")
 
 
+def plot_thread_states():
+    """Share of each run spent running, blocked and waiting for a CPU."""
+    figure, axis = plt.subplots(figsize=(9, 6.4), layout="constrained")
+    ticks, labels = [], []
+    row = 0
+    for workload, variants in VARIANTS.items():
+        for ipc in variants:
+            for role in ROLES:
+                samples = load_samples(workload, ipc, role)
+                times = [sum(sample["scheduler"][field] for sample in samples)
+                         for field, _ in STATES.values()]
+                left = 0
+                for (name, (_, color)), time in zip(STATES.items(), times):
+                    share = 100 * time / sum(times)
+                    axis.barh(row, share, 0.72, left=left, color=color,
+                              label=name if not ticks else None)
+                    left += share
+                axis.annotate(format_time(sum(times)), (100, row), (6, 0),
+                              textcoords="offset points", va="center",
+                              fontsize=8, color=MUTED)
+                ticks.append(row)
+                labels.append(f"{workload} {ipc} {role}")
+                row += 1
+        row += 0.6  # Space between workloads.
+
+    axis.set_yticks(ticks, labels, color=TEXT, fontsize=9)
+    axis.invert_yaxis()
+    axis.set_xlim(0, 100)
+    axis.set_xlabel("% of the run (total time on the right)")
+    axis.tick_params(length=0)
+    axis.grid(axis="x")
+    figure.suptitle("Where the time goes", fontsize=13)
+    figure.legend(ncols=3, frameon=False, loc="outside lower center")
+    save(figure, "thread-states.png")
+
+
+def plot_cpu_over_time():
+    """CPU usage of both sides of cpu-intensive, second by second.
+
+    run.sh observes one side at a time, so the two lines are separate runs.
+    """
+    figure, panels = plt.subplots(1, 2, sharey=True, figsize=(10, 3.6),
+                                  layout="constrained")
+    for panel, ipc in zip(panels, ("net", "unix")):
+        for role in ROLES:
+            usage = [sample["scheduler"]["cpu_percent"]
+                     for sample in load_samples("cpu-intensive", ipc, role)]
+            panel.plot(range(1, len(usage) + 1), usage, marker="o",
+                       markersize=5, linewidth=2, color=ROLE_COLORS[role],
+                       label=role)
+        panel.set_title(ipc, fontsize=11)
+        panel.set_xlabel("second of the run")
+        panel.set_ylim(0, 108)
+        panel.xaxis.set_major_locator(MaxNLocator(integer=True))
+        panel.tick_params(length=0)
+        panel.grid(axis="y")
+    panels[0].set_ylabel("CPU usage (%)")
+    figure.suptitle("cpu-intensive: CPU usage in each second", fontsize=13)
+    figure.legend(*panels[0].get_legend_handles_labels(), ncols=2,
+                  frameon=False, loc="outside lower center")
+    save(figure, "cpu-usage-cpu-intensive.png")
+
+
 def plot_age_market_data():
     """p50 and maximum message age of every market-data run."""
     figure, axis = plt.subplots(figsize=(9, 4.2), layout="constrained")
@@ -243,7 +319,7 @@ def plot_age_io():
                           label="consumer's own clock" if run == 1 else None)
         panel.set_title(f"{ipc} ({len(runs)} runs)", fontsize=11)
         panel.set_xlabel("second of the run")
-        panel.set_ylim(0, None)
+        panel.set_ylim(0, panel.get_ylim()[1] * 1.05)
         panel.tick_params(length=0)
         panel.grid(axis="y")
         panel.legend(frameon=False, loc="lower right")
@@ -257,6 +333,8 @@ def main():
     for workload in VARIANTS:
         plot_histograms(workload)
     plot_percentiles()
+    plot_thread_states()
+    plot_cpu_over_time()
     plot_age_market_data()
     plot_age_io()
 
