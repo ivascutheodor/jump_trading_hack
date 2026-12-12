@@ -46,6 +46,7 @@ STATES = {
     "blocked": ("blocked_us", "#d5d5d5"),
     "waiting for a CPU": ("runnable_us", "#ec4647"),
 }
+WAIT_MODES = {"futex": ("sleep (futex)", "#257de0"), "poll": ("spin (poll)", "#f47230")}
 PERCENTILE_COLORS = {"p50": "#00b894", "p99": "#6a4ce2"}
 TEXT, MUTED, GRID = "#191919", "#666666", "#e4e4e4"
 
@@ -359,6 +360,54 @@ def plot_age_io():
     save(figure, "message-age-io-intensive.png")
 
 
+def load_wait_runs(work, mode, shared_cpu):
+    """Return the repeated runs of one wait mode, without the observer."""
+    lines = (RESULTS / "wait-modes-repeated.json").read_text().splitlines()
+    runs = [json.loads(line) for line in lines]
+    return [run for run in runs if (run["work"], run["wait"], run["shared_cpu"])
+            == (work, mode, shared_cpu)]
+
+
+def plot_wait_modes():
+    """Message latency of both wait modes: median of the runs, and their range."""
+    cases = {
+        "market-data": ("market-data", False),
+        "cpu-intensive": ("cpu-intensive", False),
+        "market-data on a busy CPU": ("market-data", True),
+    }
+    fields = {"p50_ns": "p50", "p90_ns": "p90", "p99_ns": "p99", "p999_ns": "p99.9"}
+    figure, panels = plt.subplots(1, len(cases), sharey=True, figsize=(11, 4.2),
+                                  layout="constrained")
+    for panel, (title, (work, shared_cpu)) in zip(panels, cases.items()):
+        for side, (mode, (name, color)) in zip((-1, 1), WAIT_MODES.items()):
+            runs = load_wait_runs(work, mode, shared_cpu)
+            for position, field in enumerate(fields):
+                values = [run[field] / 1000 for run in runs]
+                x = position + side * 0.16
+                panel.plot([x, x], [min(values), max(values)], color=color,
+                           alpha=0.35, linewidth=5, solid_capstyle="round")
+                panel.scatter(x, median(values), s=60, zorder=2, color=color,
+                              label=name if position == 0 else None)
+                panel.annotate(f"{median(values):.2g}" if median(values) < 10
+                               else f"{median(values):,.0f}",
+                               (x, max(values)), (0, 7), ha="center",
+                               textcoords="offset points", fontsize=8, color=MUTED)
+        panel.set_title(title, fontsize=10.5)
+        panel.set_xticks(range(len(fields)), fields.values())
+        panel.tick_params(length=0)
+        panel.grid(axis="y")
+    first = panels[0]
+    first.set_yscale("log")
+    first.set_ylim(0.1, 50000)
+    first.yaxis.set_major_formatter(FuncFormatter(lambda y, _: f"{y:,g}"))
+    first.yaxis.set_minor_locator(NullLocator())
+    first.set_ylabel("latency in microseconds (log scale)")
+    figure.legend(*first.get_legend_handles_labels(), ncols=2, frameon=False,
+                  loc="outside lower center")
+    figure.suptitle("From writing a message to seeing it: sleep or spin", fontsize=13)
+    save(figure, "wait-modes.png")
+
+
 def main():
     for workload in VARIANTS:
         plot_histograms(workload)
@@ -367,6 +416,7 @@ def main():
     plot_cpu_over_time()
     plot_age_market_data()
     plot_age_io()
+    plot_wait_modes()
 
 
 if __name__ == "__main__":

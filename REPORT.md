@@ -2,11 +2,88 @@
 
 ## Summary
 
+* **Headline change:** with our new `--wait=poll` option, the consumer spins instead of sleeping. A typical message arrives in 0.17us instead of 13us, about 75 times faster, but it uses a whole CPU core.
 * A socket costs one system call per message on each side. Vectored I/O cuts this to one call for up to 64 messages.
 * Shared memory needs no system call to move data. It needs them only when one side has to sleep and the other has to wake it.
 * In `io-intensive`, every consumer calls `fsync` after each message. This takes most of the time and hides the differences between IPC mechanisms.
 * These consumers run only 4 to 5% of the time. They are blocked for the rest, and almost never wait for a free CPU.
 * Messages wait in the socket while the consumer is busy with `fsync`: about 0.1 s with UNIX sockets, and more than 6 s with TCP by the end of a run.
+
+## Headline change: wait for messages by spinning instead of sleeping
+
+A consumer with nothing to read has to wait. The usual way is to sleep until the producer wakes it. We added a second way, where it never leaves the CPU. A typical message then arrives in **0.17us instead of 13us, about 75 times faster**. The price is one whole CPU core.
+
+### The two ways to wait
+
+| | `--wait=futex` (default) | `--wait=poll` |
+| --- | --- | --- |
+| In short | Sleep until the doorbell rings | Stand at the door and keep looking |
+| Waiting for a message | The consumer asks the kernel to put it to sleep (`futex` wait) | The consumer reads the message counter in a loop, with a CPU `pause` in between |
+| When a message arrives | The producer makes a `futex` call, the kernel wakes the consumer, and the CPU switches to it | The consumer sees the new counter in its next check. The kernel is not involved |
+| While nothing arrives | Uses almost no CPU | Uses 100% of one core |
+
+Both are options of the same new programs, in `wait-modes/`. The original workloads are not modified, and the original `shm` results below are unchanged.
+
+* **Same code around it.** One ring buffer in shared memory, with one producer and one consumer. Only `wait_for_change()` and `publish()` in `ring.c` look at the option.
+* **No lock.** Each side changes only its own counter. The producer fills the slot first and then publishes the counter (release), and the consumer reads the counter first and then the slot (acquire), so it never sees a half-written message. The two counters are on different cache lines, so the two cores do not slow each other down.
+* **No lost wake-up.** A `futex` waiter first announces that it will sleep, and the kernel checks the counter once more before it does. The producer makes the wake call only if somebody sleeps.
+* **Fixed rate.** The producer sends at a fixed rate, like a market, instead of as fast as it can. Otherwise we would measure how long messages stand in a queue.
+
+The consumer does the work of one of the original workloads for each message:
+
+| `--work` | Messages | One message every | Work per message |
+| --- | ---: | ---: | --- |
+| `market-data` | 100,000 | 100us | Store the last price of the symbol |
+| `cpu-intensive` | 5,000 | 2 ms | The Collatz calculation of `cpu-intensive/shm`, over 1 ms |
+
+### Side by side
+
+![Latency of both wait modes](plots/wait-modes.png)
+
+Latency is the time from just before the producer publishes a message until the consumer sees it, measured with the same clock on both sides. Dots are the median of 5 runs (3 for the shared CPU), bars show the range over these runs. The axis is logarithmic. These runs were made without the observer.
+
+| Latency | market-data, sleep | market-data, spin | cpu-intensive, sleep | cpu-intensive, spin |
+| --- | ---: | ---: | ---: | ---: |
+| p50 (typical) | 12.9us | **0.17us** | 47.7us | **0.19us** |
+| p90 | 14.0us | **0.20us** | 146us | **0.28us** |
+| p99 | 141us | **6.5us** | 175us | **8.6us** |
+| p99.9 | 3,700us | **259us** | **342us** | 1,633us |
+
+This is what the observer saw of the consumer, in one run of about 10 seconds per column:
+
+| Observer | market-data, sleep | market-data, spin | cpu-intensive, sleep | cpu-intensive, spin |
+| --- | ---: | ---: | ---: | ---: |
+| System calls | 97,991 | 172 | 5,149 | 168 |
+| of these, `futex` | 97,820 | 1 | 4,982 | 1 |
+| Times it went to sleep (voluntary switches) | 97,799 | 1 | 4,983 | 1 |
+| CPU used | 1.7% | 100% | 63% | 100% |
+| Waiting for a free CPU, in total | 61 ms | 2 ms | 20 ms | 2 ms |
+
+* **Sleeping costs one sleep and one wake-up for almost every message.** The producer pays too: each wake call takes it about 10us (p50). Spinning removes both.
+* **The 13us are the wake-up itself.** The consumer waits only 0.5us (p50) in the scheduler's queue, so it is not competing for a CPU. Part of the cost seems to be waking an idle CPU: when another program keeps that CPU busy, the latency of sleeping drops to 2.7us.
+* **A longer sleep makes waking slower.** In `cpu-intensive`, messages come 20 times less often, and the typical latency of sleeping grows from 13us to 48us. Spinning stays the same.
+* **The total time is about 10 s everywhere**, because the producer sets the rate. Spinning makes each message arrive sooner, it does not process more of them.
+* **System calls alone would mislead.** The spinning consumer makes almost none and looks idle. The scheduler part of the observer shows that it uses a full core.
+
+### The trade-offs
+
+* **It burns a whole core.** In `market-data` the consumer needs 1.7% of a CPU to do its job, and spinning uses 100%. This is deliberate: the core stays awake and keeps the program's data in its cache. It also means more power and heat, and less CPU for everything else.
+* **It needs a core of its own.** We ran it again with a busy program on the same CPU (right panel). Sleeping still has a p50 of 2.7us, but spinning goes to 51us, with a p90 of 3.2 ms. The scheduler sees two programs that always want to run, so it takes the CPU away from the spinning one for milliseconds. `run.sh` therefore gives the two sides separate physical cores. Trading systems go further and isolate cores, so that the kernel puts nothing else there.
+* **It does not fix the slowest messages here.** Up to p99 spinning is clearly better. At p99.9, `cpu-intensive` was even worse with spinning, and the runs vary a lot. Our guess is that this is the virtual machine: Windows can take a CPU away from WSL, and spinning cannot prevent that. We did not verify it.
+* **It does not scale to many consumers.** Each spinning consumer needs its own core. Ten mostly idle consumers would need ten.
+* **It only helps if the wait for the message matters.** In `io-intensive`, `fsync` takes about 800us per message, so saving 13us would change less than 2%. We did not build that variant.
+
+When is it worth it? If every microsecond counts and cores are available, as in the critical path of a trading system, spin. For anything else, sleep. A common middle way is to spin for a few microseconds and then sleep, which keeps most of the speed when messages come often and frees the core when they do not. We did not build it.
+
+### How to run it
+
+```console
+./run.sh market-data shm-futex       # or shm-poll; also with cpu-intensive
+./wait-modes/compare.sh              # the repeated runs of the chart, without root
+./dashboard/live.sh market-data-shm-futex market-data-shm-poll
+```
+
+`run.sh` passes the options `--wait` and `--work` to the programs. The consumer also writes its latencies to `results/<workload>-<ipc>-latency.json`. With the observer attached, the typical latencies were almost the same (13.3us and 0.18us in `market-data`).
 
 ## How we measured
 
@@ -133,6 +210,7 @@ We did not modify any workload. We changed only the script that runs them, for t
 | `market-data` finishes in about 5 ms, before the observer has attached, so its calls are missed. | The observed process starts paused (`SIGSTOP`). The script waits until the observer is attached, then resumes it (`SIGCONT`). `exec` keeps the same PID. |
 | The vectored variant, `io-intensive/net-sock-iovec`, could not be run from the script. | We added `iovec` as an IPC option for `io-intensive`. |
 | A normal user cannot stop an observer started with `sudo`, so the script could hang at the end. | The script asks for the password at the start and stops the observer with `sudo`. |
+| The new `--wait=futex` and `--wait=poll` programs need to be run too. | We added the IPC options `shm-futex` and `shm-poll`. They run on fixed CPUs if the machine has at least 8. |
 | To measure the age of a message, the observer must know where its timestamp is. | For the socket consumers of `market-data` and `io-intensive`, the script passes `unix` or `net` to the observer. |
 
 ## Bonus: latency percentiles per system call
@@ -385,7 +463,7 @@ The picture replays three files from `results/`: the `io-intensive` consumer wit
 ### How to run it
 
 ```console
-./dashboard/live.sh                                  # io-intensive net, unix and shm, then cpu-intensive net, in a loop
+./dashboard/live.sh                                  # io-intensive net and unix, then sleeping against spinning, in a loop
 ./dashboard/live.sh market-data-net io-intensive-shm # only these
 ./dashboard/live.sh --replay                         # recorded results, without root
 ```
@@ -396,7 +474,7 @@ Close the window to stop. It needs a desktop with X11 or XWayland and OpenGL 3.3
 
 * **The observer is still only C, eBPF and libbpf.** The dashboard is a separate C++ program that reads the observer's output through a pipe. It uses Dear ImGui, ImPlot and GLFW.
 * **It has its own Bazel module** in `dashboard/`, so building the observer does not download or need any graphics library. Bazel builds the libraries from source, including the X11 ones, so it does not depend on the packages of one distribution. We built and ran it only on Ubuntu 24.04.
-* **The heat map** needs more detail than the 5 buckets of `syscall_duration_histogram`. The observer now also prints `duration_buckets`: pairs of bucket number and calls, with 4 buckets for each power of two. The kernel program already counted them for the percentiles, so nothing was added there. The files in `results/` are older and do not have this field, so a replay shows the 5 wide buckets.
+* **The heat map** needs more detail than the 5 buckets of `syscall_duration_histogram`. The observer now also prints `duration_buckets`: pairs of bucket number and calls, with 4 buckets for each power of two. The kernel program already counted them for the percentiles, so nothing was added there. Most files in `results/` are older and do not have this field, so a replay of them shows the 5 wide buckets. The `shm-futex` and `shm-poll` files have it.
 * **Message age** uses a logarithmic axis, because it goes from microseconds to seconds.
 
 ### Does it disturb the program we measure?
