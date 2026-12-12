@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Draw the charts used in REPORT.md from results/*.json.
+"""Draw the charts used in the reports from results/*.json.
 
 Needs matplotlib. Usage: python3 tools/plot_results.py
 """

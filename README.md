@@ -234,7 +234,7 @@ Your solution is evaluated based on:
 
 ## Our solution: how to run it
 
-The results and their explanations are in [REPORT.md](REPORT.md). Build everything with `bazel build //...`, then:
+The results and their explanations are in [REPORT.md](REPORT.md), and in full detail in [DETAILED_REPORT.md](DETAILED_REPORT.md). Build everything with `bazel build //...`, then:
 
 ```console
 ./run.sh <workload> <ipc> [role]          # one run, output in results/<workload>-<ipc>-<role>.json
@@ -251,4 +251,4 @@ The observer prints one JSON line per second and stops by itself when the proces
 | `--io` | Reads, writes and `fsync` for each file, socket and pipe |
 | `--blkio` | How long the disks take to serve each request: reads, writes and flushes (whole machine) |
 
-**Cold start against warm start.** `sudo tools/warmup.sh [ROUNDS]` runs the `market-data` `net` consumer right after emptying the page cache, then again warm, ROUNDS times (default 5). The output goes to `results/warmup/{cold,warm}-N.json`. The results are in the REPORT section "Bonus: cold start against warm start".
+**Start-up with and without cached files.** `sudo tools/warmup.sh [ROUNDS]` runs the `market-data` `net` consumer right after emptying the page cache, then again with its files in memory, ROUNDS times (default 5). The output goes to `results/warmup/{cold,warm}-N.json`. The results are in [this section](REPORT.md#4-start-up-with-and-without-cached-files).
