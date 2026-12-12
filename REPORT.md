@@ -302,6 +302,14 @@ On the idle machine, almost all of them are `fsync` calls that wait for the disk
 
 **Check.** The number of alerts is exactly the number of calls of 1 ms or more in the histogram, and no alert was lost.
 
+**Stack of each slow call.** Each alert also carries a `stack` field: where in the program the slow call was made, as up to 16 user-space return addresses, innermost first. The kernel side gets them with `bpf_get_stack(..., BPF_F_USER_STACK)` while it fills the alert, so only slow calls pay for it. From an `io-intensive` `unix` run:
+
+```json
+{"alert":"slow_syscall",...,"syscall":"fsync","duration_us":1265.4,"runnable_us":0.0,"sleeps":2,"ret":0,"stack":["0x7556788a04c6","0x75567892c5a2","0x6464cf60cfa9","0x75567882a601","0x75567882a718","0x6464cf60c345"]}
+```
+
+All 91 alerts of that run had the same 6 frames. The `0x7556...` addresses are in the C library (the `fsync` wrapper, and the code that starts `main`). The `0x6464...` ones are in the consumer: the place in `main` that calls `fsync`, and `_start`. The observer prints raw addresses. Turning them into function names needs the process's memory map and `addr2line`, which we did not add. A program built without frame pointers can give fewer frames.
+
 ### 9. Running, blocked or waiting for a CPU
 
 [Full section](DETAILED_REPORT.md#bonus-running-blocked-or-waiting-for-a-cpu)
