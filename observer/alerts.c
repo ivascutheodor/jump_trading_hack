@@ -19,6 +19,7 @@ static void print_fields(const struct alerts *alerts,
 {
 	const char *name = syscall_name(alert->syscall);
 	__s64 time_ns = alert->time_ns + alerts->realtime_offset_ns;
+	__u64 i;
 
 	printf("\"timestamp\":%lld.%06lld", time_ns / NSEC_PER_SEC,
 	       time_ns % NSEC_PER_SEC / 1000);
@@ -31,6 +32,12 @@ static void print_fields(const struct alerts *alerts,
 	printf(",\"runnable_us\":%.1f", alert->runnable_ns / NSEC_PER_USEC);
 	printf(",\"sleeps\":%llu", (unsigned long long)alert->sleeps);
 	printf(",\"ret\":%lld", (long long)alert->ret);
+
+	printf(",\"stack\":[");
+	for (i = 0; i < alert->stack_depth && i < ALERT_STACK_DEPTH; i++)
+		printf("%s\"0x%llx\"", i ? "," : "",
+		       (unsigned long long)alert->stack[i]);
+	printf("]");
 }
 
 /* Keep the alert if it is one of the top_size slowest of this interval. */

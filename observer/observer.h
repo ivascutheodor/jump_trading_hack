@@ -28,6 +28,8 @@ struct syscall_entry {
 	__u64 sleeps;       /* times it went to sleep by itself */
 };
 
+#define ALERT_STACK_DEPTH 16
+
 /* One system call slower than the threshold, sent through the ring buffer. */
 struct alert {
 	__u64 time_ns; /* when it returned, CLOCK_MONOTONIC */
@@ -37,6 +39,8 @@ struct alert {
 	__s64 ret;
 	__u32 tid; /* as seen from the observer's PID namespace */
 	__u32 syscall;
+	__u64 stack_depth; /* frames in stack */
+	__u64 stack[ALERT_STACK_DEPTH]; /* user return addresses, innermost first */
 };
 
 /*

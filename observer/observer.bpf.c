@@ -147,6 +147,7 @@ static __always_inline bool send_alert(struct trace_event_raw_sys_exit *ctx,
 	struct bpf_pidns_info ids = {};
 	struct syscall_entry end;
 	struct alert *alert;
+	long depth;
 
 	/* Take space for one alert in the ring buffer. */
 	alert = bpf_ringbuf_reserve(&alerts, sizeof(*alert), 0);
@@ -164,6 +165,11 @@ static __always_inline bool send_alert(struct trace_event_raw_sys_exit *ctx,
 	alert->ret = ctx->ret;
 	alert->tid = ids.pid;
 	alert->syscall = ctx->id;
+
+	/* Where the program made the call; needs frame pointers to go deep. */
+	depth = bpf_get_stack(ctx, alert->stack, sizeof(alert->stack),
+			      BPF_F_USER_STACK);
+	alert->stack_depth = depth > 0 ? depth / sizeof(__u64) : 0;
 
 	/* Hand it to user space; this wakes the observer if it is waiting. */
 	bpf_ringbuf_submit(alert, 0);
