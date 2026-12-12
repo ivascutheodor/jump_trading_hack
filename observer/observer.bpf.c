@@ -44,11 +44,13 @@ struct {
 	__type(value, struct syscall_stats);
 } stats SEC(".maps");
 
-/* Latency histogram per system call, created the first time it is made */
+/*
+ * Latency histogram per system call, added the first time it is made. The
+ * memory is allocated at load: allocating it in a hook can fail.
+ */
 struct {
 	__uint(type, BPF_MAP_TYPE_PERCPU_HASH);
 	__uint(max_entries, MAX_SYSCALLS);
-	__uint(map_flags, BPF_F_NO_PREALLOC);
 	__type(key, __u32); /* syscall number */
 	__type(value, struct syscall_latency);
 } syscall_latency SEC(".maps");

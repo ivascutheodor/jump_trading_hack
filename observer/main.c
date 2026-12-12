@@ -69,27 +69,6 @@ static const struct message_layout *find_layout(const char *name)
 	return NULL;
 }
 
-/*
- * Create the message age histogram before the target runs. Creating it from
- * BPF needs an atomic per-CPU allocation, which can fail for a while; one test
- * run lost half of its messages that way.
- */
-static int create_message_age(const struct bpf_map *latency_map, int num_cpus)
-{
-	struct syscall_latency *zeros;
-	__u32 key = MESSAGE_AGE_KEY;
-	int err;
-
-	zeros = calloc(num_cpus, sizeof(*zeros));
-	if (!zeros)
-		return -ENOMEM;
-
-	err = bpf_map__update_elem(latency_map, &key, sizeof(key), zeros,
-				   num_cpus * sizeof(*zeros), BPF_NOEXIST);
-	free(zeros);
-	return err;
-}
-
 static void stats_add(struct syscall_stats *total,
 			  const struct syscall_stats *cpu_stats)
 {
@@ -232,15 +211,6 @@ int main(int argc, char **argv)
 		fprintf(stderr, "Failed to load/attach BPF programs: %s\n",
 			strerror(-err));
 		goto out;
-	}
-
-	if (layout) {
-		err = create_message_age(skel->maps.syscall_latency, num_cpus);
-		if (err) {
-			fprintf(stderr, "Failed to create message_age: %s\n",
-				strerror(-err));
-			goto out;
-		}
 	}
 
 	err = latency_init(&latency, skel->maps.syscall_latency, num_cpus);
