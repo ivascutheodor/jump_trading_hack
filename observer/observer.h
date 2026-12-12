@@ -16,4 +16,17 @@ struct syscall_stats {
 	__u64 start_failures;
 };
 
+/*
+ * Latency histogram of one system call. Each power of two is split into
+ * LATENCY_PARTS equal buckets, so a bucket is at most 25% wide.
+ */
+#define MAX_SYSCALLS 512
+#define LATENCY_PARTS 4
+/* Covers up to 2^36 ns (about 68 s); longer calls go in the last bucket. */
+#define LATENCY_BUCKETS 140
+
+struct syscall_latency {
+	__u64 buckets[LATENCY_BUCKETS];
+};
+
 #endif /* OBSERVER_H */

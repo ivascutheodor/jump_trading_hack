@@ -1,0 +1,28 @@
+/* Latency percentiles per system call, computed from the kernel histograms. */
+#ifndef LATENCY_H
+#define LATENCY_H
+
+#include <linux/types.h>
+#include <bpf/libbpf.h>
+
+#include "observer.h"
+
+struct latency_reader {
+	const struct bpf_map *map;
+	int num_cpus;
+	struct syscall_latency *per_cpu;  /* one entry per CPU */
+	struct syscall_latency *previous; /* totals at the last sample */
+	struct syscall_latency *interval; /* calls since the last sample */
+};
+
+int latency_init(struct latency_reader *reader, const struct bpf_map *map,
+		 int num_cpus);
+void latency_destroy(struct latency_reader *reader);
+
+/* Read the map and compute the calls made since the previous sample. */
+int latency_sample(struct latency_reader *reader);
+
+/* Print the last sample as a JSON array, one object per system call used. */
+void latency_print(const struct latency_reader *reader);
+
+#endif /* LATENCY_H */

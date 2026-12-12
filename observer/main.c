@@ -10,6 +10,7 @@
 #include <linux/types.h>
 #include <bpf/libbpf.h>
 
+#include "latency.h"
 #include "observer.h"
 #include "observer.skel.h"
 
@@ -84,7 +85,8 @@ static int read_totals(const struct bpf_map *stats_map,
 	return 0;
 }
 
-static void print_sample(pid_t pid, const struct syscall_stats *stats)
+static void print_sample(pid_t pid, const struct syscall_stats *stats,
+			 const struct latency_reader *latency)
 {
 	unsigned long long calls = 0;
 	int bucket;
@@ -103,7 +105,9 @@ static void print_sample(pid_t pid, const struct syscall_stats *stats)
 	for (bucket = 0; bucket < SYSCALL_HIST_BUCKETS; bucket++)
 		printf("%s%llu", bucket ? "," : "",
 			   (unsigned long long)stats->duration_hist[bucket]);
-	printf("]}\n");
+	printf("],\"syscalls\":");
+	latency_print(latency);
+	printf("}\n");
 	fflush(stdout);
 }
 
@@ -111,6 +115,7 @@ int main(int argc, char **argv)
 {
 	struct syscall_stats previous = {0}, current, delta;
 	struct syscall_stats *per_cpu_stats = NULL;
+	struct latency_reader latency = {0};
 	struct observer_bpf *skel = NULL;
 	struct stat pid_namespace;
 	int ret = 1;
@@ -160,6 +165,13 @@ int main(int argc, char **argv)
 		goto out;
 	}
 
+	err = latency_init(&latency, skel->maps.syscall_latency, num_cpus);
+	if (err) {
+		fprintf(stderr, "Failed to allocate latency buffers: %s\n",
+			strerror(-err));
+		goto out;
+	}
+
 	signal(SIGINT, on_signal);
 	signal(SIGTERM, on_signal);
 	fprintf(stderr, "Watching PID %d; Ctrl-C to stop.\n", pid);
@@ -171,6 +183,8 @@ int main(int argc, char **argv)
 
 		err = read_totals(skel->maps.stats, per_cpu_stats, num_cpus,
 				  &current);
+		if (!err)
+			err = latency_sample(&latency);
 		if (err) {
 			fprintf(stderr, "Failed to read stats: %s\n",
 				strerror(-err));
@@ -179,11 +193,12 @@ int main(int argc, char **argv)
 		delta = current;
 		stats_sub(&delta, &previous);
 		previous = current;
-		print_sample(pid, &delta);
+		print_sample(pid, &delta, &latency);
 	}
 	ret = 0;
 
 out:
+	latency_destroy(&latency);
 	observer_bpf__destroy(skel);
 	free(per_cpu_stats);
 	return ret;

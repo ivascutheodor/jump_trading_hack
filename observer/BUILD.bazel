@@ -34,15 +34,36 @@ genrule(
     cmd = SET_PATH + BPFTOOL + " gen skeleton $(location :observer_bpf_o) > $@",
 )
 
+# Table of syscall names for this architecture, from the system headers
+genrule(
+    name = "syscall_names_h",
+    outs = ["syscall_names.h"],
+    cmd = """
+        {
+            echo 'static const char *const syscall_names[] = {'
+            echo '#include <sys/syscall.h>' | clang -E -dM - |
+                grep -vE '__NR_(syscalls|arch_specific_syscall) ' |
+                sed -n 's/^#define __NR_\\([a-z0-9_]*\\) .*/[__NR_\\1] = "\\1",/p' |
+                sort
+            echo '};'
+        } > $@
+    """,
+)
+
 cc_library(
     name = "observer_skel",
-    hdrs = [":observer_skel_h"],
+    hdrs = [
+        ":observer_skel_h",
+        ":syscall_names_h",
+    ],
     includes = ["."],
 )
 
 cc_binary(
     name = "observer",
     srcs = [
+        "latency.c",
+        "latency.h",
         "main.c",
         "observer.h",
     ],

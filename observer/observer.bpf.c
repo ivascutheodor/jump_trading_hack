@@ -27,6 +27,18 @@ struct {
 	__type(value, struct syscall_stats);
 } stats SEC(".maps");
 
+/* Latency histogram per system call, created the first time it is made */
+struct {
+	__uint(type, BPF_MAP_TYPE_PERCPU_HASH);
+	__uint(max_entries, MAX_SYSCALLS);
+	__uint(map_flags, BPF_F_NO_PREALLOC);
+	__type(key, __u32); /* syscall number */
+	__type(value, struct syscall_latency);
+} syscall_latency SEC(".maps");
+
+/* Too big for the 512-byte BPF stack */
+static const struct syscall_latency empty_latency;
+
 /*
  * bpf_get_current_pid_tgid() returns global PIDs. They differ from the PIDs
  * user space sees inside a PID namespace (containers, WSL), so compare the
@@ -62,6 +74,72 @@ static __always_inline __u32 duration_bucket(__u64 duration_ns)
 	if (duration_ns < 10 * NSEC_PER_MSEC)
 		return 3;
 	return 4;
+}
+
+static __always_inline __u32 highest_bit(__u64 value)
+{
+	__u32 bit = 0;
+
+	if (value >> 32) {
+		value >>= 32;
+		bit += 32;
+	}
+	if (value >> 16) {
+		value >>= 16;
+		bit += 16;
+	}
+	if (value >> 8) {
+		value >>= 8;
+		bit += 8;
+	}
+	if (value >> 4) {
+		value >>= 4;
+		bit += 4;
+	}
+	if (value >> 2) {
+		value >>= 2;
+		bit += 2;
+	}
+	if (value >> 1)
+		bit += 1;
+	return bit;
+}
+
+/* The highest bit picks the power of two, the next two bits its quarter. */
+static __always_inline __u32 latency_bucket(__u64 duration_ns)
+{
+	__u32 shift, bucket;
+
+	if (duration_ns < LATENCY_PARTS)
+		return duration_ns;
+
+	shift = highest_bit(duration_ns) - 2;
+	bucket = shift * LATENCY_PARTS + (duration_ns >> shift);
+	if (bucket >= LATENCY_BUCKETS)
+		return LATENCY_BUCKETS - 1;
+	return bucket;
+}
+
+static __always_inline void record_latency(__u32 syscall, __u64 duration_ns)
+{
+	struct syscall_latency *latency;
+	__u32 bucket;
+
+	if (syscall >= MAX_SYSCALLS)
+		return;
+
+	latency = bpf_map_lookup_elem(&syscall_latency, &syscall);
+	if (!latency) {
+		bpf_map_update_elem(&syscall_latency, &syscall, &empty_latency,
+				    BPF_NOEXIST);
+		latency = bpf_map_lookup_elem(&syscall_latency, &syscall);
+		if (!latency)
+			return;
+	}
+
+	bucket = latency_bucket(duration_ns);
+	if (bucket < LATENCY_BUCKETS) /* the verifier needs this bound */
+		latency->buckets[bucket]++;
 }
 
 SEC("tracepoint/raw_syscalls/sys_enter")
@@ -112,6 +190,7 @@ int on_sys_exit(struct trace_event_raw_sys_exit *ctx)
 	bpf_map_delete_elem(&syscall_start, &thread_id);
 
 	cpu_stats->duration_hist[duration_bucket(duration_ns)]++;
+	record_latency(ctx->id, duration_ns);
 	if (ctx->ret < 0)
 		cpu_stats->errors++;
 	return 0;
