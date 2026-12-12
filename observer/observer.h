@@ -1,4 +1,4 @@
-/* Types shared by observer.bpf.c and main.c. */
+/* Types shared by the kernel programs and user space. */
 #ifndef OBSERVER_H
 #define OBSERVER_H
 

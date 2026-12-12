@@ -13,6 +13,7 @@
 #include "latency.h"
 #include "observer.h"
 #include "observer.skel.h"
+#include "scheduler.h"
 
 #define SAMPLE_INTERVAL_SEC 1
 
@@ -139,7 +140,8 @@ static int read_totals(const struct bpf_map *stats_map,
 }
 
 static void print_sample(pid_t pid, const struct syscall_stats *stats,
-			 const struct latency_reader *latency)
+			 const struct latency_reader *latency,
+			 const struct scheduler_reader *scheduler)
 {
 	unsigned long long calls = 0;
 	int bucket;
@@ -162,6 +164,8 @@ static void print_sample(pid_t pid, const struct syscall_stats *stats,
 			   (unsigned long long)stats->duration_hist[bucket]);
 	printf("],\"syscalls\":");
 	latency_print(latency);
+	printf(",\"scheduler\":");
+	scheduler_print(scheduler);
 	printf("}\n");
 	fflush(stdout);
 }
@@ -172,6 +176,7 @@ int main(int argc, char **argv)
 	const struct message_layout *layout = NULL;
 	struct syscall_stats *per_cpu_stats = NULL;
 	struct latency_reader latency = {0};
+	struct scheduler_reader *scheduler = NULL;
 	struct observer_bpf *skel = NULL;
 	struct stat pid_namespace;
 	int ret = 1;
@@ -245,6 +250,13 @@ int main(int argc, char **argv)
 		goto out;
 	}
 
+	err = scheduler_start(&scheduler, pid, &pid_namespace, num_cpus);
+	if (err) {
+		fprintf(stderr, "Failed to start the scheduler programs: %s\n",
+			strerror(-err));
+		goto out;
+	}
+
 	signal(SIGINT, on_signal);
 	signal(SIGTERM, on_signal);
 	fprintf(stderr, "Watching PID %d; Ctrl-C to stop.\n", pid);
@@ -258,6 +270,8 @@ int main(int argc, char **argv)
 				  &current);
 		if (!err)
 			err = latency_sample(&latency);
+		if (!err)
+			err = scheduler_sample(scheduler);
 		if (err) {
 			fprintf(stderr, "Failed to read stats: %s\n",
 				strerror(-err));
@@ -266,11 +280,12 @@ int main(int argc, char **argv)
 		delta = current;
 		stats_sub(&delta, &previous);
 		previous = current;
-		print_sample(pid, &delta, &latency);
+		print_sample(pid, &delta, &latency, scheduler);
 	}
 	ret = 0;
 
 out:
+	scheduler_stop(scheduler);
 	latency_destroy(&latency);
 	observer_bpf__destroy(skel);
 	free(per_cpu_stats);

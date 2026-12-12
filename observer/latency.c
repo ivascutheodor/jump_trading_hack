@@ -96,6 +96,31 @@ static double percentile_us(const struct syscall_latency *latency, __u64 count,
 	return bucket_upper_ns(bucket) / NSEC_PER_USEC;
 }
 
+static __u64 count_calls(const struct syscall_latency *latency)
+{
+	__u64 count = 0;
+	__u32 bucket;
+
+	for (bucket = 0; bucket < LATENCY_BUCKETS; bucket++)
+		count += latency->buckets[bucket];
+	return count;
+}
+
+void latency_print_percentiles(const struct syscall_latency *latency)
+{
+	__u64 count = count_calls(latency);
+
+	if (count == 0) {
+		printf("\"count\":0");
+		return;
+	}
+	printf("\"count\":%llu", (unsigned long long)count);
+	printf(",\"p50_us\":%.1f", percentile_us(latency, count, 50));
+	printf(",\"p90_us\":%.1f", percentile_us(latency, count, 90));
+	printf(",\"p99_us\":%.1f", percentile_us(latency, count, 99));
+	printf(",\"max_us\":%.1f", percentile_us(latency, count, 100));
+}
+
 static void print_name(__u32 syscall)
 {
 	if (syscall == MESSAGE_AGE_KEY)
@@ -109,26 +134,21 @@ static void print_name(__u32 syscall)
 void latency_print(const struct latency_reader *reader)
 {
 	const char *separator = "";
-	__u32 syscall, bucket;
+	__u32 syscall;
 
 	printf("[");
 	for (syscall = 0; syscall < MAX_SYSCALLS; syscall++) {
 		const struct syscall_latency *latency =
 			&reader->interval[syscall];
-		__u64 count = 0;
 
-		for (bucket = 0; bucket < LATENCY_BUCKETS; bucket++)
-			count += latency->buckets[bucket];
-		if (count == 0)
+		if (count_calls(latency) == 0)
 			continue;
 
 		printf("%s", separator);
 		print_name(syscall);
-		printf(",\"count\":%llu", (unsigned long long)count);
-		printf(",\"p50_us\":%.1f", percentile_us(latency, count, 50));
-		printf(",\"p90_us\":%.1f", percentile_us(latency, count, 90));
-		printf(",\"p99_us\":%.1f", percentile_us(latency, count, 99));
-		printf(",\"max_us\":%.1f}", percentile_us(latency, count, 100));
+		printf(",");
+		latency_print_percentiles(latency);
+		printf("}");
 		separator = ",";
 	}
 	printf("]");
