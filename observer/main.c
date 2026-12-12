@@ -13,6 +13,7 @@
 #include <bpf/libbpf.h>
 
 #include "alerts.h"
+#include "blkio.h"
 #include "io.h"
 #include "latency.h"
 #include "memory.h"
@@ -45,6 +46,7 @@ static const struct option options[] = {
 	{"alert-us", required_argument, NULL, 'a'},
 	{"duration", required_argument, NULL, 'd'},
 	{"io", no_argument, NULL, 'i'},
+	{"blkio", no_argument, NULL, 'b'},
 	{"top", required_argument, NULL, 't'},
 	{0},
 };
@@ -75,7 +77,7 @@ static int usage(const char *program)
 {
 	fprintf(stderr,
 		"Usage: %s [--alert-us N [--top N]] [--duration SECONDS] [--io] "
-		"PID [unix|net]\n",
+		"[--blkio] PID [unix|net]\n",
 		program);
 	return 1;
 }
@@ -146,7 +148,9 @@ static void print_sample(pid_t pid, const struct syscall_stats *stats,
 			 const struct latency_reader *latency,
 			 const struct scheduler_reader *scheduler,
 			 const struct memory_reader *memory,
-			 const struct io_reader *io, struct alerts *alerts)
+			 const struct io_reader *io,
+			 const struct blkio_reader *blkio,
+			 struct alerts *alerts)
 {
 	unsigned long long calls = 0;
 	int bucket;
@@ -183,6 +187,10 @@ static void print_sample(pid_t pid, const struct syscall_stats *stats,
 		printf(",\"io\":");
 		io_print(io);
 	}
+	if (blkio) {
+		printf(",\"blkio\":");
+		blkio_print(blkio);
+	}
 	if (alerts->top_size) {
 		printf(",\"slowest\":");
 		alerts_print_top(alerts);
@@ -200,12 +208,13 @@ int main(int argc, char **argv)
 	struct scheduler_reader *scheduler = NULL;
 	struct memory_reader *memory = NULL;
 	struct io_reader *io = NULL;
+	struct blkio_reader *blkio = NULL;
 	struct observer_bpf *skel = NULL;
 	struct alerts alerts = {0};
 	struct timespec next_sample;
 	struct stat pid_namespace;
 	long pid, alert_us = 0, duration = 0, samples = 0, top = 0;
-	bool target_gone = false, watch_io = false;
+	bool target_gone = false, watch_io = false, watch_blkio = false;
 	int args, opt;
 	int ret = 1;
 	int num_cpus;
@@ -216,6 +225,7 @@ int main(int argc, char **argv)
 	 * --duration N: stop after N seconds.
 	 * --io: report reads and writes for each file, socket or pipe.
 	 * --top N: also list the N slowest alerts of each interval.
+	 * --blkio: report how long the disks take to serve requests.
 	 */
 	while ((opt = getopt_long(argc, argv, "", options, NULL)) != -1) {
 		if (opt == 'a' && !parse_number(optarg, 0, INT_MAX, &alert_us))
@@ -228,6 +238,10 @@ int main(int argc, char **argv)
 		}
 		if (opt == 't' && !parse_number(optarg, 1, MAX_TOP, &top))
 			continue;
+		if (opt == 'b') {
+			watch_blkio = true;
+			continue;
+		}
 		return usage(argv[0]);
 	}
 	/* The list is built from the alerts, so it needs a threshold. */
@@ -323,6 +337,16 @@ int main(int argc, char **argv)
 		}
 	}
 
+	if (watch_blkio) {
+		err = blkio_start(&blkio, num_cpus);
+		if (err) {
+			fprintf(stderr,
+				"Failed to start the block I/O programs: %s\n",
+				strerror(-err));
+			goto out;
+		}
+	}
+
 	err = alerts_start(&alerts, skel->maps.alerts, top);
 	if (err) {
 		fprintf(stderr, "Failed to open the alert ring buffer: %s\n",
@@ -362,6 +386,8 @@ int main(int argc, char **argv)
 			err = memory_sample(memory);
 		if (!err && io)
 			err = io_sample(io);
+		if (!err && blkio)
+			err = blkio_sample(blkio);
 		if (err) {
 			fprintf(stderr, "Failed to read stats: %s\n",
 				strerror(-err));
@@ -371,7 +397,7 @@ int main(int argc, char **argv)
 		stats_sub(&delta, &previous);
 		previous = current;
 		print_sample(pid, &delta, &latency, scheduler, memory, io,
-			     &alerts);
+			     blkio, &alerts);
 
 		if (target_gone) {
 			fprintf(stderr, "PID %ld has exited.\n", pid);
@@ -384,6 +410,7 @@ int main(int argc, char **argv)
 
 out:
 	alerts_stop(&alerts);
+	blkio_stop(blkio);
 	io_stop(io);
 	memory_stop(memory);
 	scheduler_stop(scheduler);

@@ -19,6 +19,7 @@ Besides the required metrics, we added:
 | [Running, blocked or waiting for a CPU](#bonus-running-blocked-or-waiting-for-a-cpu) | `io-intensive` is limited by the disk, not by the CPU. We also found that the kernel's own counters hide most of the wait after a wake-up on an idle CPU. |
 | [Page faults and memory in use](#bonus-page-faults-and-memory-in-use) | Shows data arriving through shared memory, where there are no system calls: 50,000 messages caused only 4 page faults. |
 | [Reads and writes per file and socket](#bonus-reads-and-writes-per-file-socket-and-pipe) | `iovec` receives the same 270,000 bytes as `net` with 62 times fewer calls, but over 99% of the time goes into the `fsync` of one file. |
+| [Disk latency (block I/O)](#bonus-disk-latency-block-io) | Each `fsync` costs 3 disk writes and 2 flushes. The 10 ms `fsync` outliers are slow flushes of the virtual disk. |
 | [Latency alerts through a ring buffer](#bonus-latency-alerts-through-a-ring-buffer) | One line for each slow call, with the reason. On a busy machine, a `write` took 7.9 ms, and 6.6 ms of it was waiting for a CPU. |
 | [Cost of the observer](#bonus-cost-of-the-observer) | About 0.19us per system call, roughly 300 times less than `strace`. |
 | [Live dashboard](#bonus-live-dashboard) | Shows all of this in a window while the programs run, except the alerts. |
@@ -498,6 +499,34 @@ The same program as in the check, but in a loop of 1,000,000 calls. Each value i
 
 The "no observer" values were measured again on their own. In the first measurement, the observer of the previous test was still shutting down, which made these calls look up to twice as slow (they are also in `check.txt`).
 
+## Bonus: disk latency (block I/O)
+
+**What it does.** `fsync` sometimes takes 10 ms, but the system call alone does not say whether the disk was slow or the time went somewhere else in the kernel. With `--blkio`, each summary line gets a `blkio` field: how long the disk took to serve each request, split into reads, writes, flushes (write the disk's cache to stable storage) and other requests, with the same percentiles as the system calls and the bytes moved. It is off by default. Without the flag its programs are not even loaded, so it costs nothing.
+
+```json
+"blkio":{"read":{"count":0,"bytes":0},"write":{"count":4921,"p50_us":41.0,"p90_us":65.5,"p99_us":196.6,"max_us":786.4,"bytes":27152384},"flush":{"count":3278,"p50_us":196.6,"p90_us":229.4,"p99_us":393.2,"max_us":10485.8,"bytes":0},"other":{"count":5,"p50_us":163.8,"p90_us":327.7,"p99_us":327.7,"max_us":327.7,"bytes":20480},"lost_requests":0}
+```
+
+**How it works.** The kernel side is `observer/blkio.bpf.c`, a separate BPF object like the scheduler and I/O parts.
+
+* `block_rq_issue` runs when the block layer hands a request to the disk driver. The program saves the time in a hash map, under the address of the request's `struct request`. That address is unique while the request is in flight.
+* `block_rq_complete` runs when the disk says it is done. The program looks up the start time, deletes it, and adds `now - start` to a histogram for the operation (from `cmd_flags`), with the same buckets as the system calls. It also adds the bytes.
+* Requests that were already in flight when the observer started have no start time and are skipped. Requests that did not fit in the map are counted in `lost_requests`.
+* **It covers the whole machine, not one process.** The disk requests for a file are often sent by kernel threads, such as writeback or the ext4 journal, not by the process that wrote the data. So this measures every disk. In our runs nothing else used the disk: there were no reads at all.
+
+**How we measured.** We ran the `io-intensive` consumer with `--blkio`, once with `unix` and once with `net`. The files are in `results/blkio/`. On WSL the disk is a virtual disk (`/dev/sdd`), so the times include Hyper-V and the Windows SSD behind it.
+
+| Run | `fsync` calls | Disk writes | Disk flushes | Writes per `fsync` | Flushes per `fsync` | Bytes per write |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `unix` | 9,982 | 29,506 | 19,669 | 2.96 | 1.97 | 5,528 |
+| `net` | 9,990 | 29,578 | 19,718 | 2.96 | 1.97 | 5,537 |
+
+**What it shows.**
+
+* **Each `fsync` costs about 3 disk writes and 2 flushes.** This matches the 2 sleeps per `fsync` that the scheduler part found. The consumer writes about 51 bytes per message, but the disk receives about 16 KB per `fsync`: the data block, plus the ext4 journal. Our guess is that the 2 flushes are the journal's commit, before and after its last block, but we did not check this.
+* **Most of the time of a typical `fsync` is the disk.** A write takes 41us (p50) and a flush 197us. 3 writes and 2 flushes add up to about 520us, against 655us for `fsync`. All of these are bucket tops, so this is a rough comparison.
+* **The slow `fsync` calls are slow flushes.** In every second, the slowest flush took at least half as long as the slowest `fsync`, while no write took more than 1.6 ms. In all 4 seconds where an `fsync` took about 10 ms, a flush took about 10 ms too (same histogram bucket). The 21 ms `fsync` came with a 16.8 ms flush. So the outliers come from the virtual disk emptying its cache, not from the filesystem or the CPU.
+
 ## Bonus: message age (tick to consumer)
 
 **What it does.** For socket consumers, the observer measures how old each message is when it arrives: from the moment the producer stamps it until the consumer's `recv` returns. It appears as `message_age` in the `syscalls` list, with the same percentiles as a system call. Messages that could not be measured are counted in `skipped_messages`.
@@ -741,6 +770,7 @@ python3 tools/plot_results.py
 * Page faults are counted only when a thread of the process causes them itself. If the kernel touches its memory for it from another thread, they are missed.
 * `--io` does not count `recvmsg`, `sendmsg`, `sendfile`, `io_uring` or files that are mapped into memory. The workloads do not use them for their messages. Bytes written to a file have reached the kernel, not yet the disk.
 * The memory in use is read once per second, so a short peak in between is not seen.
+* `--blkio` measures every disk of the machine, not one process, because the kernel often sends the requests for a process from its own threads. It also counts only from the moment the driver gets the request, so time spent in the block layer's queue is not included.
 * Percentiles are rounded up to the end of their bucket, so they can be up to 25% too high.
 * The tracepoints run for every process on the machine, so processes we do not watch also pay a small cost per system call.
 * Message age needs a consumer that reads whole messages with `recv`. It does not cover `shm`, `iovec` (which uses `readv`) or `cpu-intensive` (no timestamp).
