@@ -22,9 +22,10 @@ Besides the required metrics, we added:
 | [Disk latency (block I/O)](#bonus-disk-latency-block-io) | Each `fsync` costs 3 disk writes and 2 flushes. The 10 ms `fsync` outliers are slow flushes of the virtual disk. |
 | [Cold start against warm start](#bonus-cold-start-against-warm-start) | A cold start costs about 2 ms of disk reads before the first message. Warming up removes it. |
 | [Latency alerts through a ring buffer](#bonus-latency-alerts-through-a-ring-buffer) | One line for each slow call, with the reason. On a busy machine, a `write` took 7.9 ms, and 6.6 ms of it was waiting for a CPU. |
-| [Cost of the observer](#bonus-cost-of-the-observer) | About 0.19us per system call, roughly 300 times less than `strace`. |
+| [Top N slowest calls](#top-n-slowest-calls-in-each-interval) | On an idle machine, the slowest calls of every second are all `fsync`. On a busy one, many of them also wait milliseconds for a CPU. |
+| [Cost of the observer](#bonus-cost-of-the-observer) | About 0.2us per system call and 0.14us per context switch. For `io-intensive`, about 0.1% of one CPU. |
 | [Comparison with strace, perf and bpftrace](#bonus-comparison-with-strace-perf-and-bpftrace) | The same counts as `strace`, about 250 times cheaper. `perf trace` costs 29 times more than we do and loses events. |
-| [Live dashboard](#bonus-live-dashboard) | Shows all of this in a window while the programs run, except the alerts. |
+| [Live dashboard](#bonus-live-dashboard) | Draws the system calls, their latency, the message age and the thread states in a window while the programs run. |
 | [Plotting script](#bonus-plotting-script) | Draws every chart in this report from `results/`. |
 | [Changes to `run.sh`](#changes-to-runsh) | The observer now sees short programs from their first system call. |
 
@@ -547,7 +548,7 @@ The "no observer" values were measured again on their own. In the first measurem
 
 * **A cold start costs about 2 ms before the first message.** Starting the program takes 8 times longer, and the process is blocked 14 times longer, because it waits for 79 disk reads (up to 2.4 MB). In the warm runs, the disk was not read at all, or only twice.
 * **The program does the same work.** It makes the same 142 system calls and almost the same page faults in both cases. There are no major faults even when cold, because the file is read while the program starts, not when it touches its memory.
-* **Message age did not improve.** It was even higher in the warm runs. Earlier runs showed message age varying from 41 to 229us from one run to the next, so 5 runs cannot show a difference here. Warming up helps the start, not the steady flow of messages in this workload.
+* **Message age did not improve.** It was even higher in the warm runs. Earlier runs of this consumer showed message age varying from 20 to 197us from one run to the next, so 5 runs cannot show a difference here. Warming up helps the start, not the steady flow of messages in this workload.
 
 **How firms do it, and what we would add if we could change the workload.** These are common techniques. We did not test them here.
 
@@ -759,7 +760,7 @@ This is a loop of 1,000,000 calls (20,000 with `strace`, because it is so slow).
 * **`bpftrace` is slightly cheaper than we are,** by about 32 ns per call. It does less at each call: our observer also checks the PID namespace, keeps more detailed histograms, counts errors and can look for slow calls.
 * **We are the most expensive for processes that we do not watch.** Our programs run at every system call of the machine and first have to check which process it is. This adds about 102 ns, against 65 ns for `bpftrace`. `perf` and `strace` attach to one process, so the others pay almost nothing. On a machine with many busy processes, this is our main disadvantage.
 
-These numbers are a little higher than in the section above (283 ns against 262 ns), because they were measured later, with a newer version of the observer.
+These numbers are a little higher than in the section above (283 ns against 262 ns). They were measured later, with a newer version of the observer. This is also why `strace` is about 250 times more expensive here and about 300 times there.
 
 ### The same workload with each tool
 
@@ -864,7 +865,7 @@ python3 tools/plot_results.py
 * **Unmatched exits.** These are calls that were already running when the observer attached, or new threads returning from a `clone()` they never entered. We confirmed the second case with 2 and 8 threads.
 * **Cleanup.** `exit()` never returns, so its start time is deleted when the thread ends. Otherwise the map would slowly fill up.
 * **Five BPF files.** The scheduler, the memory, the I/O and the disk part have their own BPF objects (`scheduler.bpf.c`, `memory.bpf.c`, `io.bpf.c` and `blkio.bpf.c`), so each file does one job. The scheduler hooks check the thread they receive as an argument, because the current thread is often a different one.
-* **Memory for the histograms.** The memory for all `syscall_latency` rows is reserved when the observer starts, about 11 MB on 20 CPUs. Before, each row was allocated inside the kernel program when its key was first used, which can fail. In an early test, 48 of 100 message ages were lost this way. In all 20 files in `results/`, the percentiles now cover every system call.
+* **Memory for the histograms.** The memory for all `syscall_latency` rows is reserved when the observer starts, about 11 MB on 20 CPUs. Before, each row was allocated inside the kernel program when its key was first used, which can fail. In an early test, 48 of 100 message ages were lost this way. In all 28 recorded runs directly in `results/`, the percentiles now cover every system call.
 
 ## Limits
 
