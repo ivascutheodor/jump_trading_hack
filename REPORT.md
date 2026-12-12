@@ -36,17 +36,32 @@ Total system calls for the whole run. "Calls per message" adds both sides togeth
 
 The `cpu-intensive` variants do not do the same work: `shm` computes 50,000 messages x 5,000 numbers and the socket variants 10,000 x 3,000. That is about 8 times more, so their run times cannot be compared directly.
 
-Histogram of call durations for the consumers:
+### Duration histograms
 
-| Workload | IPC | <10us | <100us | <1ms | <10ms | >=10ms |
-| --- | --- | ---: | ---: | ---: | ---: | ---: |
-| cpu-intensive | `shm` | 39 | 3 | 0 | 1 | 0 |
-| cpu-intensive | `unix` | 35 | 14 | 0 | 1 | 1 |
-| cpu-intensive | `net` | 10,024 | 15 | 2 | 1 | 0 |
-| io-intensive | `shm` | 15,777 | 4,287 | 9,201 | 802 | 0 |
-| io-intensive | `unix` | 19,978 | 130 | 9,481 | 521 | 0 |
-| io-intensive | `net` | 19,997 | 110 | 9,394 | 611 | 0 |
-| io-intensive | `iovec` | 10,200 | 67 | 9,621 | 382 | 0 |
+Number of calls in each duration bucket over the whole run, added up from the `syscall_duration_histogram` field in `results/`.
+
+| Workload | IPC | Process | <10us | <100us | <1ms | <10ms | >=10ms |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| market-data | `shm` | consumer | 42 | 0 | 0 | 1 | 0 |
+| market-data | `shm` | producer | 46 | 1 | 1 | 0 | 0 |
+| market-data | `unix` | consumer | 137 | 4 | 0 | 1 | 0 |
+| market-data | `unix` | producer | 145 | 5 | 1 | 0 | 1 |
+| market-data | `net` | consumer | 131 | 7 | 3 | 1 | 0 |
+| market-data | `net` | producer | 140 | 7 | 3 | 0 | 1 |
+| cpu-intensive | `shm` | consumer | 39 | 3 | 0 | 1 | 0 |
+| cpu-intensive | `shm` | producer | 38 | 5 | 1 | 0 | 0 |
+| cpu-intensive | `unix` | consumer | 35 | 14 | 0 | 1 | 1 |
+| cpu-intensive | `unix` | producer | 40 | 15 | 1 | 0 | 1 |
+| cpu-intensive | `net` | consumer | 10,024 | 15 | 2 | 1 | 0 |
+| cpu-intensive | `net` | producer | 10,035 | 9 | 1 | 0 | 1 |
+| io-intensive | `shm` | consumer | 15,777 | 4,287 | 9,201 | 802 | 0 |
+| io-intensive | `shm` | producer | 10,044 | 22 | 9,275 | 624 | 1 |
+| io-intensive | `unix` | consumer | 19,978 | 130 | 9,481 | 521 | 0 |
+| io-intensive | `unix` | producer | 10,080 | 10 | 2 | 0 | 48 |
+| io-intensive | `net` | consumer | 19,997 | 110 | 9,394 | 611 | 0 |
+| io-intensive | `net` | producer | 10,134 | 3 | 1 | 0 | 1 |
+| io-intensive | `iovec` | consumer | 10,200 | 67 | 9,621 | 382 | 0 |
+| io-intensive | `iovec` | producer | 273 | 19 | 3 | 0 | 1 |
 
 ## Questions
 
@@ -71,9 +86,51 @@ With sockets, the kernel stores the data and does the waiting inside `send` and 
 ### How does the histogram change between `cpu-intensive` and `io-intensive`?
 
 * **`cpu-intensive`:** almost every call is in the first bucket: 99.8% under 10us for TCP. The time is spent computing, outside system calls.
-* **`io-intensive`:** a second group appears between 100us and 10ms. It has 10,002 to 10,005 calls in all four variants. This matches the 10,001 `fsync` calls in the code: one per message and one at the end.
+* **`io-intensive`:** a second group appears between 100us and 10ms. For the consumers it has 10,002 to 10,005 calls in all four variants. This matches the 10,001 `fsync` calls in the code: one per message and one at the end.
 
 `fsync` waits for the disk, while `recv` and `write` usually only copy memory. This is why removing about 10,000 `recv` calls with `iovec` barely changed the run time, at 8 to 9 seconds for every variant.
+
+## Changes to `run.sh`
+
+We did not modify any workload. We changed only the script that runs them, for three reasons:
+
+| Problem | Change |
+| --- | --- |
+| `market-data` finishes in about 5 ms, before the observer has attached, so its calls are missed. | The observed process starts paused (`SIGSTOP`). The script waits until the observer is attached, then resumes it (`SIGCONT`). `exec` keeps the same PID. |
+| The vectored variant, `io-intensive/net-sock-iovec`, could not be run from the script. | We added `iovec` as an IPC option for `io-intensive`. |
+| A normal user cannot stop an observer started with `sudo`, so the script could hang at the end. | The script asks for the password at the start and stops the observer with `sudo`. |
+
+## Bonus: latency percentiles per system call
+
+**What it does.** Every second, the observer reports the p50, p90, p99 and maximum duration of each system call. p99 is the duration that 99% of the calls did not exceed. An average would hide the few slow calls, which matter most in trading.
+
+**How it works.** Storing every duration would cost too much, so the kernel keeps a histogram for each system call. Every power of two is split into 4 buckets, so a bucket is at most 25% wide. To find p99, the observer adds up the buckets until it reaches 99% of the calls.
+
+**Where the data is.** The kernel side uses the `syscall_latency` map: one row per system call number, 140 counters per row, and one copy per CPU. `observer/latency.c` adds up the CPUs, subtracts the previous second and prints a `syscalls` field at the end of each JSON line. The required fields are unchanged.
+
+**Example.** One second of the `io-intensive` UNIX socket consumer:
+
+```json
+"syscalls":[{"name":"write","count":1330,"p50_us":2.6,"p90_us":6.1,"p99_us":12.3,"max_us":41.0},{"name":"recvfrom","count":1321,"p50_us":1.5,"p90_us":3.6,"p99_us":8.2,"max_us":32.8},{"name":"fsync","count":1321,"p50_us":655.4,"p90_us":1048.6,"p99_us":1835.0,"max_us":10485.8}]
+```
+
+**What it shows.** `fsync` is the slow call. Its median is about 250 times that of `write`, and its slowest call took about 10 ms. Receiving a message usually takes less than 2us, so a faster IPC mechanism would barely help this consumer. Across the whole test, both histograms counted the same 16,307 calls.
+
+## Bonus: cost of the observer
+
+We timed a loop of `getppid()`, one of the cheapest system calls, so the added cost is easy to see. Each value is the median of 3 rounds. The loop made 3,000,000 calls per round, or 100,000 under `strace`.
+
+| Setup | Time per call | Added cost |
+| --- | ---: | ---: |
+| No tracer | 76.5 ns | - |
+| Observer watching another process | 154.2 ns | 77.7 ns |
+| Observer, without percentiles | 256.6 ns | 180.1 ns |
+| Observer, with percentiles | 262.4 ns | 185.9 ns |
+| `strace -c` | 55,290.8 ns | 55,214.3 ns |
+
+* The observer adds about 0.19us per call, and `strace` adds about 55us, roughly 300 times more. `strace` stops the process at every call, while eBPF runs inside the kernel without stopping it.
+* The percentiles add about 6 ns, which is within the variation between rounds.
+* The `io-intensive` consumer makes about 4,000 calls per second, so the observer costs it less than 0.1% of one CPU. A process making 1,000,000 calls per second would lose about 19%.
 
 ## Design notes
 
@@ -81,10 +138,11 @@ With sockets, the kernel stores the data and does the waiting inside `send` and 
 * **Per-CPU counters.** Each CPU updates its own copy without locks, and `main.c` adds them up once per second.
 * **Unmatched exits.** These are calls that were already running when the observer attached, or new threads returning from a `clone()` they never entered. We confirmed the second case with 2 and 8 threads.
 * **Cleanup.** `exit()` never returns, so its start time is deleted when the thread ends. Otherwise the map would slowly fill up.
-* **`run.sh` changes.** It starts the observed process paused, supports `iovec`, and stops the observer correctly when run without root.
 
 ## Limits
 
 * Each combination ran once, so small timing differences are not meaningful.
 * A call's duration includes time spent sleeping or waiting for a CPU. The observer cannot separate them yet.
-* The observer reports only totals. We identified the calls (`futex`, `fsync`, `recv`) from the source code and `strace`.
+* The results above were recorded before the observer reported each system call separately. We identified the calls in them (`futex`, `fsync`, `recv`) from the source code and `strace`.
+* Percentiles are rounded up to the end of their bucket, so they can be up to 25% too high.
+* The tracepoints run for every process on the machine, so processes we do not watch also pay a small cost per system call.
