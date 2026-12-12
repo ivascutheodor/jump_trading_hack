@@ -9,8 +9,8 @@ char LICENSE[] SEC("license") = "Dual BSD/GPL";
 
 /* Target PID and the PID namespace it belongs to; set before load. */
 const volatile __u32 target_tgid;
-const volatile __u64 pidns_dev;
-const volatile __u64 pidns_ino;
+const volatile __u64 namespace_dev;
+const volatile __u64 namespace_ino;
 
 /* Syscall entry time per thread */
 struct {
@@ -34,31 +34,32 @@ struct {
  */
 static __always_inline bool is_target(void)
 {
-	struct bpf_pidns_info ns = {};
+	struct bpf_pidns_info pid_info = {};
 
-	if (bpf_get_ns_current_pid_tgid(pidns_dev, pidns_ino, &ns, sizeof(ns)))
+	if (bpf_get_ns_current_pid_tgid(namespace_dev, namespace_ino, &pid_info,
+					sizeof(pid_info)))
 		return false;
 
-	return ns.tgid == target_tgid;
+	return pid_info.tgid == target_tgid;
 }
 
 static __always_inline struct syscall_stats *this_cpu_stats(void)
 {
-	__u32 zero = 0;
+	__u32 key = 0;
 
-	return bpf_map_lookup_elem(&stats, &zero);
+	return bpf_map_lookup_elem(&stats, &key);
 }
 
-static __always_inline __u32 duration_bucket(__u64 ns)
+static __always_inline __u32 duration_bucket(__u64 duration_ns)
 {
 	/* Buckets: <10us, <100us, <1ms, <10ms, >=10ms. */
-	if (ns < 10 * NSEC_PER_USEC)
+	if (duration_ns < 10 * NSEC_PER_USEC)
 		return 0;
-	if (ns < 100 * NSEC_PER_USEC)
+	if (duration_ns < 100 * NSEC_PER_USEC)
 		return 1;
-	if (ns < NSEC_PER_MSEC)
+	if (duration_ns < NSEC_PER_MSEC)
 		return 2;
-	if (ns < 10 * NSEC_PER_MSEC)
+	if (duration_ns < 10 * NSEC_PER_MSEC)
 		return 3;
 	return 4;
 }
@@ -66,18 +67,18 @@ static __always_inline __u32 duration_bucket(__u64 ns)
 SEC("tracepoint/raw_syscalls/sys_enter")
 int on_sys_enter(void *ctx)
 {
-	struct syscall_stats *s;
-	__u64 pid_tgid, now;
+	struct syscall_stats *cpu_stats;
+	__u64 thread_id, now;
 
 	if (!is_target())
 		return 0;
 
-	pid_tgid = bpf_get_current_pid_tgid();
+	thread_id = bpf_get_current_pid_tgid();
 	now = bpf_ktime_get_ns();
-	if (bpf_map_update_elem(&syscall_start, &pid_tgid, &now, BPF_ANY)) {
-		s = this_cpu_stats();
-		if (s)
-			s->start_failures++;
+	if (bpf_map_update_elem(&syscall_start, &thread_id, &now, BPF_ANY)) {
+		cpu_stats = this_cpu_stats();
+		if (cpu_stats)
+			cpu_stats->start_failures++;
 	}
 	return 0;
 }
@@ -85,44 +86,47 @@ int on_sys_enter(void *ctx)
 SEC("tracepoint/raw_syscalls/sys_exit")
 int on_sys_exit(struct trace_event_raw_sys_exit *ctx)
 {
-	struct syscall_stats *s;
-	__u64 pid_tgid, duration;
-	__u64 *start;
+	struct syscall_stats *cpu_stats;
+	__u64 thread_id, duration_ns;
+	__u64 *start_time;
 
 	if (!is_target())
 		return 0;
 
-	s = this_cpu_stats();
-	if (!s)
+	cpu_stats = this_cpu_stats();
+	if (!cpu_stats)
 		return 0;
 
-	pid_tgid = bpf_get_current_pid_tgid();
-	start = bpf_map_lookup_elem(&syscall_start, &pid_tgid);
-	if (!start) {
-		/* The call was already running when the observer attached. */
-		s->unmatched_exits++;
+	thread_id = bpf_get_current_pid_tgid();
+	start_time = bpf_map_lookup_elem(&syscall_start, &thread_id);
+	if (!start_time) {
+		/*
+		 * The call was already running when the observer attached, or
+		 * this is a new thread returning from a clone() it never entered.
+		 */
+		cpu_stats->unmatched_exits++;
 		return 0;
 	}
 
-	duration = bpf_ktime_get_ns() - *start;
-	bpf_map_delete_elem(&syscall_start, &pid_tgid);
+	duration_ns = bpf_ktime_get_ns() - *start_time;
+	bpf_map_delete_elem(&syscall_start, &thread_id);
 
-	s->duration_hist[duration_bucket(duration)]++;
+	cpu_stats->duration_hist[duration_bucket(duration_ns)]++;
 	if (ctx->ret < 0)
-		s->errors++;
+		cpu_stats->errors++;
 	return 0;
 }
 
 SEC("tracepoint/sched/sched_process_exit")
 int on_thread_exit(void *ctx)
 {
-	__u64 pid_tgid;
+	__u64 thread_id;
 
 	if (!is_target())
 		return 0;
 
 	/* exit() and exit_group() never reach sys_exit, so drop their entry. */
-	pid_tgid = bpf_get_current_pid_tgid();
-	bpf_map_delete_elem(&syscall_start, &pid_tgid);
+	thread_id = bpf_get_current_pid_tgid();
+	bpf_map_delete_elem(&syscall_start, &thread_id);
 	return 0;
 }

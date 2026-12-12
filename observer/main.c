@@ -37,80 +37,84 @@ static int parse_pid(const char *str, pid_t *pid)
 	return 0;
 }
 
-static void stats_add(struct syscall_stats *dst,
-			  const struct syscall_stats *src)
+static void stats_add(struct syscall_stats *total,
+			  const struct syscall_stats *cpu_stats)
 {
-	int b;
+	int bucket;
 
-	for (b = 0; b < SYSCALL_HIST_BUCKETS; b++)
-		dst->duration_hist[b] += src->duration_hist[b];
+	for (bucket = 0; bucket < SYSCALL_HIST_BUCKETS; bucket++)
+		total->duration_hist[bucket] += cpu_stats->duration_hist[bucket];
 
-	dst->errors += src->errors;
-	dst->unmatched_exits += src->unmatched_exits;
-	dst->start_failures += src->start_failures;
+	total->errors += cpu_stats->errors;
+	total->unmatched_exits += cpu_stats->unmatched_exits;
+	total->start_failures += cpu_stats->start_failures;
 }
 
-static void stats_sub(struct syscall_stats *dst,
-			  const struct syscall_stats *src)
+static void stats_sub(struct syscall_stats *stats,
+			  const struct syscall_stats *previous)
 {
-	/* TODO 5: dst -= src, field by field (see stats_add()). */
-	(void)dst;
-	(void)src;
+	int bucket;
+
+	for (bucket = 0; bucket < SYSCALL_HIST_BUCKETS; bucket++)
+		stats->duration_hist[bucket] -= previous->duration_hist[bucket];
+
+	stats->errors -= previous->errors;
+	stats->unmatched_exits -= previous->unmatched_exits;
+	stats->start_failures -= previous->start_failures;
 }
 
-static int read_totals(const struct bpf_map *map, struct syscall_stats *percpu,
-			   int ncpus, struct syscall_stats *total)
+static int read_totals(const struct bpf_map *stats_map,
+			   struct syscall_stats *per_cpu_stats, int num_cpus,
+			   struct syscall_stats *total)
 {
-	__u32 zero = 0;
+	__u32 key = 0;
 	int cpu;
 	int err;
 
-	/*
-	 * TODO 6: stats is a PERCPU_ARRAY. Read key 0 into percpu (one entry
-	 * per CPU) with bpf_map__lookup_elem() and sum all entries into total.
-	 */
-	(void)map;
-	(void)percpu;
-	(void)ncpus;
-	(void)zero;
-	(void)cpu;
-	(void)err;
-	(void)stats_add;
+	/* One lookup on a per-CPU map returns one entry for every CPU. */
+	err = bpf_map__lookup_elem(stats_map, &key, sizeof(key), per_cpu_stats,
+				   num_cpus * sizeof(*per_cpu_stats), 0);
+	if (err)
+		return err;
+
 	memset(total, 0, sizeof(*total));
+	for (cpu = 0; cpu < num_cpus; cpu++)
+		stats_add(total, &per_cpu_stats[cpu]);
+
 	return 0;
 }
 
-static void print_sample(pid_t pid, const struct syscall_stats *s)
+static void print_sample(pid_t pid, const struct syscall_stats *stats)
 {
 	unsigned long long calls = 0;
-	int b;
+	int bucket;
 
-	for (b = 0; b < SYSCALL_HIST_BUCKETS; b++)
-		calls += s->duration_hist[b];
+	for (bucket = 0; bucket < SYSCALL_HIST_BUCKETS; bucket++)
+		calls += stats->duration_hist[bucket];
 
 	printf("{\"timestamp\":%lld,\"pid\":%d", (long long)time(NULL), pid);
 	printf(",\"syscall_count\":%llu", calls);
-	printf(",\"syscall_errors\":%llu", (unsigned long long)s->errors);
+	printf(",\"syscall_errors\":%llu", (unsigned long long)stats->errors);
 	printf(",\"unmatched_exits\":%llu",
-		   (unsigned long long)s->unmatched_exits);
+		   (unsigned long long)stats->unmatched_exits);
 	printf(",\"start_failures\":%llu",
-		   (unsigned long long)s->start_failures);
+		   (unsigned long long)stats->start_failures);
 	printf(",\"syscall_duration_histogram\":[");
-	for (b = 0; b < SYSCALL_HIST_BUCKETS; b++)
-		printf("%s%llu", b ? "," : "",
-			   (unsigned long long)s->duration_hist[b]);
+	for (bucket = 0; bucket < SYSCALL_HIST_BUCKETS; bucket++)
+		printf("%s%llu", bucket ? "," : "",
+			   (unsigned long long)stats->duration_hist[bucket]);
 	printf("]}\n");
 	fflush(stdout);
 }
 
 int main(int argc, char **argv)
 {
-	struct syscall_stats prev = {0}, cur, delta;
-	struct syscall_stats *percpu = NULL;
+	struct syscall_stats previous = {0}, current, delta;
+	struct syscall_stats *per_cpu_stats = NULL;
 	struct observer_bpf *skel = NULL;
-	struct stat pidns;
+	struct stat pid_namespace;
 	int ret = 1;
-	int ncpus;
+	int num_cpus;
 	pid_t pid;
 	int err;
 
@@ -119,21 +123,21 @@ int main(int argc, char **argv)
 		return 1;
 	}
 
-	ncpus = libbpf_num_possible_cpus();
-	if (ncpus <= 0) {
+	num_cpus = libbpf_num_possible_cpus();
+	if (num_cpus <= 0) {
 		fprintf(stderr, "Cannot determine CPU count: %s\n",
-			strerror(-ncpus));
+			strerror(-num_cpus));
 		return 1;
 	}
 
 	/* The PID argument is relative to the observer's PID namespace. */
-	if (stat("/proc/self/ns/pid", &pidns)) {
+	if (stat("/proc/self/ns/pid", &pid_namespace)) {
 		perror("Cannot read the PID namespace");
 		return 1;
 	}
 
-	percpu = calloc(ncpus, sizeof(*percpu));
-	if (!percpu) {
+	per_cpu_stats = calloc(num_cpus, sizeof(*per_cpu_stats));
+	if (!per_cpu_stats) {
 		perror("calloc");
 		goto out;
 	}
@@ -144,8 +148,8 @@ int main(int argc, char **argv)
 		goto out;
 	}
 	skel->rodata->target_tgid = pid;
-	skel->rodata->pidns_dev = pidns.st_dev;
-	skel->rodata->pidns_ino = pidns.st_ino;
+	skel->rodata->namespace_dev = pid_namespace.st_dev;
+	skel->rodata->namespace_ino = pid_namespace.st_ino;
 
 	err = observer_bpf__load(skel);
 	if (!err)
@@ -165,21 +169,22 @@ int main(int argc, char **argv)
 		if (stopping)
 			break; /* don't emit a partial interval */
 
-		err = read_totals(skel->maps.stats, percpu, ncpus, &cur);
+		err = read_totals(skel->maps.stats, per_cpu_stats, num_cpus,
+				  &current);
 		if (err) {
 			fprintf(stderr, "Failed to read stats: %s\n",
 				strerror(-err));
 			goto out;
 		}
-		delta = cur;
-		stats_sub(&delta, &prev);
-		prev = cur;
+		delta = current;
+		stats_sub(&delta, &previous);
+		previous = current;
 		print_sample(pid, &delta);
 	}
 	ret = 0;
 
 out:
 	observer_bpf__destroy(skel);
-	free(percpu);
+	free(per_cpu_stats);
 	return ret;
 }
