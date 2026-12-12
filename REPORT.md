@@ -38,7 +38,15 @@ The `cpu-intensive` variants do not do the same work: `shm` computes 50,000 mess
 
 ### Duration histograms
 
-Number of calls in each duration bucket over the whole run, added up from the `syscall_duration_histogram` field in `results/`.
+Number of calls in each duration bucket over the whole run, added up from the `syscall_duration_histogram` field in `results/`. The vertical axis is logarithmic: each line is 10 times more calls than the one below. A missing bar means no calls.
+
+![Duration histograms for market-data](plots/histogram-market-data.png)
+
+![Duration histograms for cpu-intensive](plots/histogram-cpu-intensive.png)
+
+![Duration histograms for io-intensive](plots/histogram-io-intensive.png)
+
+The exact numbers:
 
 | Workload | IPC | Process | <10us | <100us | <1ms | <10ms | >=10ms |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
@@ -66,6 +74,8 @@ Number of calls in each duration bucket over the whole run, added up from the `s
 ### Duration of each system call
 
 Main calls in `io-intensive`, in microseconds. The observer reports percentiles once per second, so p50, p90 and p99 here are the medians of those per-second values. The count and the maximum are for the whole run.
+
+![p50 and p99 of the main calls in io-intensive](plots/percentiles-io-intensive.png)
 
 | IPC | Process | Call | Count | p50 | p90 | p99 | Max |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
@@ -137,6 +147,14 @@ We did not modify any workload. We changed only the script that runs them, for t
 ```
 
 **What it shows.** `fsync` is the slow call. Its median is about 250 times that of `write`, and its slowest call took about 10 ms. Receiving a message usually takes about 2us or less, so a faster IPC mechanism would barely help this consumer. Across the whole test, both histograms counted the same 16,307 calls.
+
+## Bonus: plotting script
+
+`tools/plot_results.py` reads `results/*.json` and draws the four charts in this report into `plots/`. It needs Python 3 and matplotlib. Run it again after `run.sh` to update the charts:
+
+```console
+python3 tools/plot_results.py
+```
 
 ## Bonus: cost of the observer
 

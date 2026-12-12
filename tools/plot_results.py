@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+"""Draw the charts used in REPORT.md from results/*.json.
+
+Needs matplotlib. Usage: python3 tools/plot_results.py
+"""
+
+import json
+from pathlib import Path
+from statistics import median
+
+import matplotlib
+
+matplotlib.use("Agg")  # Write image files, no window needed.
+import matplotlib.pyplot as plt
+from matplotlib.ticker import FuncFormatter, NullLocator
+
+ROOT = Path(__file__).resolve().parent.parent
+RESULTS = ROOT / "results"
+PLOTS = ROOT / "plots"
+
+VARIANTS = {
+    "market-data": ["shm", "unix", "net"],
+    "cpu-intensive": ["shm", "unix", "net"],
+    "io-intensive": ["shm", "unix", "net", "iovec"],
+}
+ROLES = ["consumer", "producer"]
+BUCKETS = ["<10us", "<100us", "<1ms", "<10ms", "≥10ms"]
+
+# The calls that io-intensive makes for every message (or batch).
+MAIN_CALLS = {
+    ("shm", "consumer"): ["write", "fsync", "futex"],
+    ("shm", "producer"): ["futex"],
+    ("unix", "consumer"): ["recvfrom", "write", "fsync"],
+    ("net", "consumer"): ["recvfrom", "write", "fsync"],
+    ("iovec", "consumer"): ["readv", "write", "fsync"],
+}
+
+ROLE_COLORS = {"consumer": "#257de0", "producer": "#f47230"}
+PERCENTILE_COLORS = {"p50": "#00b894", "p99": "#6a4ce2"}
+TEXT, MUTED, GRID = "#191919", "#666666", "#e4e4e4"
+
+plt.rcParams.update({
+    "font.size": 10,
+    "text.color": TEXT,
+    "axes.labelcolor": MUTED,
+    "axes.edgecolor": GRID,
+    "axes.axisbelow": True,
+    "axes.spines.top": False,
+    "axes.spines.right": False,
+    "xtick.color": MUTED,
+    "ytick.color": MUTED,
+    "grid.color": GRID,
+    "grid.linewidth": 0.8,
+})
+
+
+def load_samples(workload, ipc, role):
+    """Return one dictionary per second of the run."""
+    path = RESULTS / f"{workload}-{ipc}-{role}.json"
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+def total_histogram(samples):
+    """Add up the duration histograms of all seconds."""
+    histograms = [sample["syscall_duration_histogram"] for sample in samples]
+    return [sum(bucket) for bucket in zip(*histograms)]
+
+
+def median_percentile(samples, call, field):
+    """Return the median of a per-second percentile of one system call."""
+    return median(entry[field] for sample in samples
+                  for entry in sample["syscalls"] if entry["name"] == call)
+
+
+def short_number(count):
+    """Keep the labels of neighbouring bars apart: 18,499 becomes 18.5k."""
+    return f"{count / 1000:.3g}k" if count >= 1000 else str(count)
+
+
+def save(figure, name):
+    PLOTS.mkdir(exist_ok=True)
+    figure.savefig(PLOTS / name, dpi=160, facecolor="white")
+    plt.close(figure)
+    print(f"Wrote plots/{name}")
+
+
+def plot_histograms(workload):
+    """One panel per IPC variant, consumer and producer side by side."""
+    variants = VARIANTS[workload]
+    figure, panels = plt.subplots(1, len(variants), sharey=True, squeeze=False,
+                                  figsize=(3.6 * len(variants), 3.8),
+                                  layout="constrained")
+    width = 0.38
+    highest = 0
+    for panel, ipc in zip(panels[0], variants):
+        for side, role in zip((-1, 1), ROLES):
+            counts = total_histogram(load_samples(workload, ipc, role))
+            highest = max(highest, *counts)
+            positions = [bucket + side * (width / 2 + 0.02)
+                         for bucket in range(len(BUCKETS))]
+            # Start at 0.5 so that a single call is still a visible bar: a
+            # logarithmic axis has no zero. Empty buckets get no bar.
+            heights = [max(count - 0.5, 0) for count in counts]
+            panel.bar(positions, heights, width, bottom=0.5,
+                      color=ROLE_COLORS[role], label=role)
+            for position, count in zip(positions, counts):
+                if count:
+                    panel.annotate(short_number(count), (position, count), (0, 3),
+                                   textcoords="offset points", ha="center",
+                                   fontsize=7, color=MUTED)
+        panel.set_title(ipc, fontsize=11)
+        panel.set_xticks(range(len(BUCKETS)), BUCKETS, fontsize=8.5)
+        panel.tick_params(length=0)
+        panel.grid(axis="y")
+
+    first = panels[0][0]
+    first.set_yscale("log")
+    first.set_ylim(0.5, highest * 2.5)
+    first.yaxis.set_major_formatter(FuncFormatter(lambda y, _: f"{y:,.0f}"))
+    first.yaxis.set_minor_locator(NullLocator())
+    first.set_ylabel("system calls (log scale)")
+    figure.suptitle(f"{workload}: how long the system calls took", fontsize=13)
+    figure.legend(*first.get_legend_handles_labels(), ncols=2, frameon=False,
+                  loc="outside lower center")
+    save(figure, f"histogram-{workload}.png")
+
+
+def plot_percentiles():
+    """p50 and p99 of the main calls in io-intensive, one row per call."""
+    figure, axis = plt.subplots(figsize=(9, 5.6), layout="constrained")
+    labels = []
+    row = 0
+    ticks = []
+    for (ipc, role), calls in MAIN_CALLS.items():
+        samples = load_samples("io-intensive", ipc, role)
+        for call in calls:
+            p50 = median_percentile(samples, call, "p50_us")
+            p99 = median_percentile(samples, call, "p99_us")
+            axis.plot([p50, p99], [row, row], color="#c9c9c9", linewidth=2,
+                      zorder=1)
+            for value, name, offset, align in ((p50, "p50", -8, "right"),
+                                               (p99, "p99", 8, "left")):
+                axis.scatter(value, row, s=60, zorder=2,
+                             color=PERCENTILE_COLORS[name],
+                             label=name if not ticks else None)
+                axis.annotate(f"{value:,.1f}", (value, row), (offset, 0),
+                              textcoords="offset points", ha=align,
+                              va="center", fontsize=8, color=MUTED)
+            ticks.append(row)
+            labels.append(f"{ipc} {role}: {call}")
+            row += 1
+        row += 0.6  # Space between programs.
+
+    axis.set_yticks(ticks, labels, color=TEXT)
+    axis.invert_yaxis()
+    axis.set_xscale("log")
+    axis.set_xlim(0.5, 5000)
+    axis.xaxis.set_major_formatter(FuncFormatter(lambda x, _: f"{x:,.0f}"))
+    axis.xaxis.set_minor_locator(NullLocator())
+    axis.set_xlabel("duration in microseconds (log scale)")
+    axis.tick_params(length=0)
+    axis.grid(axis="x")
+    figure.suptitle("io-intensive: typical (p50) and slow (p99) duration "
+                    "of each call", fontsize=13)
+    figure.legend(ncols=2, frameon=False, loc="outside lower center")
+    save(figure, "percentiles-io-intensive.png")
+
+
+def main():
+    for workload in VARIANTS:
+        plot_histograms(workload)
+    plot_percentiles()
+
+
+if __name__ == "__main__":
+    main()
