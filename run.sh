@@ -2,13 +2,14 @@
 # Usage: ./run.sh <workload> <ipc> [role]
 #   workload: market-data | cpu-intensive | io-intensive
 #   ipc:      shm | unix | net | iovec (vectored TCP, io-intensive only)
+#             shm-futex | shm-poll (our wait-modes programs, not io-intensive)
 #   role:     consumer (default) | producer
 # Output:     results/<workload>-<ipc>-<role>.json (one JSON object per line)
 
 set -euo pipefail
 
 usage() {
-	echo "Usage: $0 <market-data|cpu-intensive|io-intensive> <shm|unix|net|iovec> [consumer|producer]" >&2
+	echo "Usage: $0 <market-data|cpu-intensive|io-intensive> <shm|unix|net|iovec|shm-futex|shm-poll> [consumer|producer]" >&2
 	exit 1
 }
 
@@ -24,15 +25,24 @@ io-intensive) prefix=io ;;
 *) usage ;;
 esac
 
-name=$prefix-$ipc
+# The programs are $programs-producer and $programs-consumer.
+programs=$workload/$prefix-$ipc
+options=()
+dir=$workload/
 case $ipc in
-shm) dir=shm ;;
-unix) dir=unix-sock ;;
-net) dir=net-sock ;;
+shm) dir+=shm ;;
+unix) dir+=unix-sock ;;
+net) dir+=net-sock ;;
 iovec)
 	[ "$workload" = io-intensive ] || usage
-	dir=net-sock-iovec
-	name=net-iovec
+	dir+=net-sock-iovec
+	programs=$workload/net-iovec
+	;;
+shm-futex | shm-poll)
+	[ "$workload" != io-intensive ] || usage
+	dir=wait-modes
+	programs=wait-modes/wait
+	options=("--work=$workload" "--wait=${ipc#shm-}")
 	;;
 *) usage ;;
 esac
@@ -78,18 +88,30 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# The wait-modes programs measure very short times, so they get their own cores.
+pin() {
+	[ "$dir" = wait-modes ] && [ "$(nproc)" -ge 8 ] || return 0
+	case $1 in
+	consumer) echo "taskset -c 2" ;;
+	producer) echo "taskset -c 4" ;;
+	esac
+}
+
 # Start the producer or the consumer. The observed one starts paused, so that
 # the observer is attached before its first system call.
 start() {
-	local program=$bin/$workload/$name-$1
+	local command=($(pin "$1") "$bin/$programs-$1" "${options[@]}")
 
+	if [ "$dir" = wait-modes ] && [ "$1$role" = consumerconsumer ]; then
+		command+=("--latency-file=$root/results/$workload-$ipc-latency.json")
+	fi
 	if [ "$1" != "$role" ]; then
-		"$program" >/dev/null &
+		"${command[@]}" >/dev/null &
 		pids+=("$!")
 		return
 	fi
 
-	bash -c 'kill -STOP $$; exec "$0"' "$program" >/dev/null &
+	bash -c 'kill -STOP $$; exec "$@"' bash "${command[@]}" >/dev/null &
 	target=$!
 	pids+=("$target")
 	$sudo "$bin/observer/observer" "$target" $layout >"$out" 2>"$log" &
@@ -106,7 +128,7 @@ start() {
 }
 
 # Workloads open their input files relative to the variant directory.
-cd "$root/$workload/$dir"
+cd "$root/$dir"
 
 start producer
 sleep 0.5

@@ -3,13 +3,13 @@
 # shows the observer's output in the dashboard. Close the window to stop.
 #
 # Usage: ./dashboard/live.sh [workload-ipc ...]
-#            default: io-intensive-net io-intensive-unix io-intensive-shm cpu-intensive-net
+#            default: io-intensive-net io-intensive-unix market-data-shm-futex market-data-shm-poll
 #        ./dashboard/live.sh --replay [results/FILE.json ...]
 #            plays recorded results instead; needs no root
 
 set -euo pipefail
 
-runs=(io-intensive-net io-intensive-unix io-intensive-shm cpu-intensive-net)
+runs=(io-intensive-net io-intensive-unix market-data-shm-futex market-data-shm-poll)
 root=$(cd "$(dirname "$0")/.." && pwd)
 dashboard_bin=$root/dashboard/bazel-bin/dashboard
 
@@ -81,7 +81,10 @@ trap 'exit 0' INT TERM
 window_open() { kill -0 "$dashboard" 2>/dev/null; }
 
 run() {
-	local workload=${1%-*} ipc=${1##*-} prefix dir name layout= observer
+	local workload ipc prefix dir programs options=() layout= observer
+
+	[[ $1 =~ ^([a-z]+-[a-z]+)-(.+)$ ]] || { echo "Unknown workload: $1" >&2; exit 1; }
+	workload=${BASH_REMATCH[1]} ipc=${BASH_REMATCH[2]}
 
 	case $workload in
 	market-data) prefix=md ;;
@@ -89,12 +92,18 @@ run() {
 	io-intensive) prefix=io ;;
 	*) echo "Unknown workload: $1" >&2; exit 1 ;;
 	esac
-	name=$prefix-$ipc
+	programs=$workload/$prefix-$ipc
+	dir=$workload/
 	case $ipc in
-	shm) dir=shm ;;
-	unix) dir=unix-sock ;;
-	net) dir=net-sock ;;
-	iovec) dir=net-sock-iovec name=net-iovec ;;
+	shm) dir+=shm ;;
+	unix) dir+=unix-sock ;;
+	net) dir+=net-sock ;;
+	iovec) dir+=net-sock-iovec programs=$workload/net-iovec ;;
+	shm-futex | shm-poll)
+		dir=wait-modes
+		programs=wait-modes/wait
+		options=("--work=$workload" "--wait=${ipc#shm-}")
+		;;
 	*) echo "Unknown IPC variant: $1" >&2; exit 1 ;;
 	esac
 	# These consumers receive timestamped messages, so also measure their age.
@@ -106,13 +115,13 @@ run() {
 
 	echo "Running $1"
 	# Workloads open their input files relative to the variant directory.
-	cd "$root/$workload/$dir"
-	$on_producer "$bin/$workload/$name-producer" >/dev/null 3>&- &
+	cd "$root/$dir"
+	$on_producer "$bin/$programs-producer" "${options[@]}" >/dev/null 3>&- &
 	producer=$!
 	sleep 0.5
 
 	# The consumer starts paused, until the observer is attached.
-	$on_consumer bash -c 'kill -STOP $$; exec "$0"' "$bin/$workload/$name-consumer" >/dev/null 3>&- &
+	$on_consumer bash -c 'kill -STOP $$; exec "$@"' bash "$bin/$programs-consumer" "${options[@]}" >/dev/null 3>&- &
 	consumer=$!
 	echo "{\"label\":\"$1-consumer\"}" >&3
 	: >"$work/log"

@@ -1,0 +1,19 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library")
+
+cc_library(
+    name = "ring",
+    srcs = ["ring.c"],
+    hdrs = ["ring.h"],
+)
+
+cc_binary(
+    name = "wait-producer",
+    srcs = ["producer.c"],
+    deps = [":ring"],
+)
+
+cc_binary(
+    name = "wait-consumer",
+    srcs = ["consumer.c"],
+    deps = [":ring"],
+)
