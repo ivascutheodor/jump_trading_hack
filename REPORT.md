@@ -24,10 +24,10 @@ Total system calls for the whole run. "Calls per message" adds both sides togeth
 | market-data | `shm` | 100 | 43 | 48 | 0.910 |
 | market-data | `unix` | 100 | 142 | 152 | 2.940 |
 | market-data | `net` | 100 | 142 | 151 | 2.930 |
-| cpu-intensive | `shm` | 50,000 | 43 | 44 | 0.002 |
+| cpu-intensive | `shm` | 50,000 | 43 | 43 | 0.002 |
 | cpu-intensive | `unix` | 10,000 | 51 | 57 | 0.011 |
 | cpu-intensive | `net` | 10,000 | 10,042 | 10,046 | 2.009 |
-| io-intensive | `shm` | 10,000 | 30,067 | 19,966 | 5.003 |
+| io-intensive | `shm` | 10,000 | 30,072 | 19,965 | 5.004 |
 | io-intensive | `unix` | 10,000 | 30,110 | 10,140 | 4.025 |
 | io-intensive | `net` | 10,000 | 30,112 | 10,139 | 4.025 |
 | io-intensive | `iovec` | 10,000 | 20,270 | 296 | 2.057 |
@@ -42,26 +42,48 @@ Number of calls in each duration bucket over the whole run, added up from the `s
 
 | Workload | IPC | Process | <10us | <100us | <1ms | <10ms | >=10ms |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| market-data | `shm` | consumer | 42 | 0 | 0 | 1 | 0 |
-| market-data | `shm` | producer | 46 | 1 | 1 | 0 | 0 |
-| market-data | `unix` | consumer | 137 | 4 | 0 | 1 | 0 |
-| market-data | `unix` | producer | 145 | 5 | 1 | 0 | 1 |
-| market-data | `net` | consumer | 131 | 7 | 3 | 1 | 0 |
-| market-data | `net` | producer | 140 | 7 | 3 | 0 | 1 |
+| market-data | `shm` | consumer | 41 | 1 | 0 | 1 | 0 |
+| market-data | `shm` | producer | 43 | 4 | 1 | 0 | 0 |
+| market-data | `unix` | consumer | 138 | 2 | 1 | 1 | 0 |
+| market-data | `unix` | producer | 145 | 4 | 2 | 0 | 1 |
+| market-data | `net` | consumer | 136 | 3 | 2 | 1 | 0 |
+| market-data | `net` | producer | 133 | 16 | 1 | 0 | 1 |
 | cpu-intensive | `shm` | consumer | 39 | 3 | 0 | 1 | 0 |
-| cpu-intensive | `shm` | producer | 38 | 5 | 1 | 0 | 0 |
-| cpu-intensive | `unix` | consumer | 35 | 14 | 0 | 1 | 1 |
-| cpu-intensive | `unix` | producer | 40 | 15 | 1 | 0 | 1 |
-| cpu-intensive | `net` | consumer | 10,024 | 15 | 2 | 1 | 0 |
-| cpu-intensive | `net` | producer | 10,035 | 9 | 1 | 0 | 1 |
-| io-intensive | `shm` | consumer | 15,777 | 4,287 | 9,201 | 802 | 0 |
-| io-intensive | `shm` | producer | 10,044 | 22 | 9,275 | 624 | 1 |
-| io-intensive | `unix` | consumer | 19,978 | 130 | 9,481 | 521 | 0 |
-| io-intensive | `unix` | producer | 10,080 | 10 | 2 | 0 | 48 |
-| io-intensive | `net` | consumer | 19,997 | 110 | 9,394 | 611 | 0 |
-| io-intensive | `net` | producer | 10,134 | 3 | 1 | 0 | 1 |
-| io-intensive | `iovec` | consumer | 10,200 | 67 | 9,621 | 382 | 0 |
-| io-intensive | `iovec` | producer | 273 | 19 | 3 | 0 | 1 |
+| cpu-intensive | `shm` | producer | 39 | 3 | 1 | 0 | 0 |
+| cpu-intensive | `unix` | consumer | 36 | 13 | 0 | 1 | 1 |
+| cpu-intensive | `unix` | producer | 42 | 13 | 1 | 0 | 1 |
+| cpu-intensive | `net` | consumer | 10,033 | 5 | 3 | 1 | 0 |
+| cpu-intensive | `net` | producer | 10,038 | 6 | 1 | 0 | 1 |
+| io-intensive | `shm` | consumer | 18,499 | 1,570 | 9,816 | 187 | 0 |
+| io-intensive | `shm` | producer | 10,044 | 19 | 9,638 | 263 | 1 |
+| io-intensive | `unix` | consumer | 19,990 | 117 | 9,806 | 197 | 0 |
+| io-intensive | `unix` | producer | 10,052 | 38 | 2 | 0 | 48 |
+| io-intensive | `net` | consumer | 20,011 | 97 | 9,617 | 387 | 0 |
+| io-intensive | `net` | producer | 10,129 | 7 | 2 | 0 | 1 |
+| io-intensive | `iovec` | consumer | 10,199 | 66 | 9,550 | 455 | 0 |
+| io-intensive | `iovec` | producer | 290 | 4 | 1 | 0 | 1 |
+
+### Duration of each system call
+
+Main calls in `io-intensive`, in microseconds. The observer reports percentiles once per second, so p50, p90 and p99 here are the medians of those per-second values. The count and the maximum are for the whole run.
+
+| IPC | Process | Call | Count | p50 | p90 | p99 | Max |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `shm` | consumer | `write` | 10,066 | 3.6 | 6.1 | 8.2 | 81.9 |
+| `shm` | consumer | `fsync` | 10,001 | 655.4 | 786.4 | 1,310.7 | 8,388.6 |
+| `shm` | consumer | `futex` | 9,961 | 10.2 | 10.2 | 20.5 | 229.4 |
+| `shm` | producer | `futex` | 19,829 | 30.8 | 786.4 | 1,179.7 | 536,870.9 |
+| `unix` | consumer | `recvfrom` | 10,001 | 2.0 | 3.1 | 5.1 | 41.0 |
+| `unix` | consumer | `write` | 10,066 | 3.4 | 5.1 | 7.7 | 41.0 |
+| `unix` | consumer | `fsync` | 10,001 | 786.4 | 786.4 | 1,310.7 | 7,340.0 |
+| `net` | consumer | `recvfrom` | 10,003 | 1.3 | 2.6 | 2.9 | 458.8 |
+| `net` | consumer | `write` | 10,066 | 3.1 | 5.6 | 10.2 | 57.3 |
+| `net` | consumer | `fsync` | 10,001 | 786.4 | 917.5 | 1,572.9 | 10,485.8 |
+| `iovec` | consumer | `readv` | 161 | 7.2 | 10.2 | 10.2 | 229.4 |
+| `iovec` | consumer | `write` | 10,066 | 3.6 | 6.1 | 8.2 | 196.6 |
+| `iovec` | consumer | `fsync` | 10,001 | 786.4 | 917.5 | 1,572.9 | 7,340.0 |
+
+The longest `futex` call of the `shm` producer, about 0.5 s, is the wait at the start: `run.sh` starts the consumer half a second after the producer.
 
 ## Questions
 
@@ -70,7 +92,7 @@ Number of calls in each duration bucket over the whole run, added up from the `s
 It depends on whether the two sides have to wait for each other.
 
 * **`market-data` and `cpu-intensive`: sockets,** unless they batch. Each message needs one `send` and one `recv`, because the data is copied through the kernel. TCP and UNIX sockets behave the same here: 142 calls each for the `market-data` consumer.
-* **`io-intensive`: shared memory**, with 5.0 calls per message against 4.0 for sockets. The consumer is slow because of `fsync`, so the 100-message buffer stays full. The producer sleeps until a slot is free, and the consumer wakes it. Both actions are `futex` calls, about 3 per message in total.
+* **`io-intensive`: shared memory**, with 5.0 calls per message against 4.0 for sockets. The consumer is slow because of `fsync`, so the 100-message buffer stays full. The producer sleeps until a slot is free, and the consumer wakes it. Both actions are `futex` calls: 9,961 in the consumer and 19,829 in the producer, about 3 per message in total.
 
 Batching reduces calls the most. With `iovec`, the producer needs 296 calls instead of 10,139 for the same 10,000 messages.
 
@@ -79,14 +101,14 @@ Batching reduces calls the most. With `iovec`, the producer needs 296 calls inst
 After `mmap`, reading and writing the buffer are plain memory accesses, so the kernel is not involved and the observer sees nothing. Two cases show what this means:
 
 * **`cpu-intensive`:** the consumer makes 43 calls in over 70 seconds. It is not idle: it computes, and when the queue is empty it checks again in a loop. Few system calls do not mean little CPU use.
-* **`io-intensive`:** the producer has 9,900 calls of 100us or more. The first 100 messages fit in the empty buffer, and each of the other 9,900 has to wait for the consumer.
+* **`io-intensive`:** the producer has 9,902 calls of 100us or more. The first 100 messages fit in the empty buffer, and the other 9,900 each have to wait for the consumer, which explains almost all of them.
 
 With sockets, the kernel stores the data and does the waiting inside `send` and `recv`. The TCP producer finished all its calls in the first second, because the kernel buffers held every message. The UNIX producer had 48 calls of 10 ms or more, because its smaller buffer filled up and `send` had to wait.
 
 ### How does the histogram change between `cpu-intensive` and `io-intensive`?
 
-* **`cpu-intensive`:** almost every call is in the first bucket: 99.8% under 10us for TCP. The time is spent computing, outside system calls.
-* **`io-intensive`:** a second group appears between 100us and 10ms. For the consumers it has 10,002 to 10,005 calls in all four variants. This matches the 10,001 `fsync` calls in the code: one per message and one at the end.
+* **`cpu-intensive`:** almost every call is in the first bucket: 99.9% under 10us for TCP. The time is spent computing, outside system calls.
+* **`io-intensive`:** a second group appears between 100us and 10ms. For the consumers it has 10,003 to 10,005 calls in all four variants. Almost all of them are the 10,001 `fsync` calls: one per message and one at the end.
 
 `fsync` waits for the disk, while `recv` and `write` usually only copy memory. This is why removing about 10,000 `recv` calls with `iovec` barely changed the run time, at 8 to 9 seconds for every variant.
 
@@ -108,13 +130,13 @@ We did not modify any workload. We changed only the script that runs them, for t
 
 **Where the data is.** The kernel side uses the `syscall_latency` map: one row per system call number, 140 counters per row, and one copy per CPU. `observer/latency.c` adds up the CPUs, subtracts the previous second and prints a `syscalls` field at the end of each JSON line. The required fields are unchanged.
 
-**Example.** One second of the `io-intensive` UNIX socket consumer:
+**Example.** One second of the `io-intensive` UNIX socket consumer, from a separate test run:
 
 ```json
 "syscalls":[{"name":"write","count":1330,"p50_us":2.6,"p90_us":6.1,"p99_us":12.3,"max_us":41.0},{"name":"recvfrom","count":1321,"p50_us":1.5,"p90_us":3.6,"p99_us":8.2,"max_us":32.8},{"name":"fsync","count":1321,"p50_us":655.4,"p90_us":1048.6,"p99_us":1835.0,"max_us":10485.8}]
 ```
 
-**What it shows.** `fsync` is the slow call. Its median is about 250 times that of `write`, and its slowest call took about 10 ms. Receiving a message usually takes less than 2us, so a faster IPC mechanism would barely help this consumer. Across the whole test, both histograms counted the same 16,307 calls.
+**What it shows.** `fsync` is the slow call. Its median is about 250 times that of `write`, and its slowest call took about 10 ms. Receiving a message usually takes about 2us or less, so a faster IPC mechanism would barely help this consumer. Across the whole test, both histograms counted the same 16,307 calls.
 
 ## Bonus: cost of the observer
 
@@ -143,6 +165,5 @@ We timed a loop of `getppid()`, one of the cheapest system calls, so the added c
 
 * Each combination ran once, so small timing differences are not meaningful.
 * A call's duration includes time spent sleeping or waiting for a CPU. The observer cannot separate them yet.
-* The results above were recorded before the observer reported each system call separately. We identified the calls in them (`futex`, `fsync`, `recv`) from the source code and `strace`.
 * Percentiles are rounded up to the end of their bucket, so they can be up to 25% too high.
 * The tracepoints run for every process on the machine, so processes we do not watch also pay a small cost per system call.
