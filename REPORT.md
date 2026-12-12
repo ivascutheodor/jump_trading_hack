@@ -18,6 +18,7 @@ Besides the required metrics, we added:
 | [Latency percentiles per system call](#bonus-latency-percentiles-per-system-call) | `fsync` is the slow call: about 0.7 ms (p50), 250 times slower than `write`. |
 | [Running, blocked or waiting for a CPU](#bonus-running-blocked-or-waiting-for-a-cpu) | `io-intensive` is limited by the disk, not by the CPU. We also found that the kernel's own counters hide most of the wait after a wake-up on an idle CPU. |
 | [Page faults and memory in use](#bonus-page-faults-and-memory-in-use) | Shows data arriving through shared memory, where there are no system calls: 50,000 messages caused only 4 page faults. |
+| [Reads and writes per file and socket](#bonus-reads-and-writes-per-file-socket-and-pipe) | `iovec` receives the same 270,000 bytes as `net` with 62 times fewer calls, but over 99% of the time goes into the `fsync` of one file. |
 | [Latency alerts through a ring buffer](#bonus-latency-alerts-through-a-ring-buffer) | One line for each slow call, with the reason. On a busy machine, a `write` took 7.9 ms, and 6.6 ms of it was waiting for a CPU. |
 | [Cost of the observer](#bonus-cost-of-the-observer) | About 0.19us per system call, roughly 300 times less than `strace`. |
 | [Live dashboard](#bonus-live-dashboard) | Shows all of this in a window while the programs run, except the alerts. |
@@ -226,6 +227,7 @@ We did not modify any workload. We changed only the script that runs them, for t
 | The vectored variant, `io-intensive/net-sock-iovec`, could not be run from the script. | We added `iovec` as an IPC option for `io-intensive`. |
 | A normal user cannot stop an observer started with `sudo`, so the script could hang at the end. | The script asks for the password at the start and stops the observer with `sudo`. |
 | The new `--wait=futex` and `--wait=poll` programs need to be run too. | We added the IPC options `shm-futex` and `shm-poll`. They run on fixed CPUs if the machine has at least 8. |
+| The options of the observer, such as `--io`, could not be used from the script. | It passes on the options in the variable `OBSERVER_OPTIONS`. |
 | To measure the age of a message, the observer must know where its timestamp is. | For the socket consumers of `market-data` and `io-intensive`, the script passes `unix` or `net` to the observer. |
 
 ## Bonus: latency percentiles per system call
@@ -404,6 +406,97 @@ The test program touched 100,000 new pages, 5 times in each of 2 rounds. The fir
 | Observer on this process | 1,029 ns | 139 ns |
 
 Page faults are rare in these workloads (about 60 in a whole run), so the cost for them is about 10us in total. Like the system call hooks, these hooks run for every process on the machine.
+
+## Bonus: reads and writes per file, socket and pipe
+
+**What it does.** The system call numbers say that a program called `write` 10,066 times, but not where the data went. With `--io`, the observer reports the reads, writes and `fsync` calls for each file, socket, pipe and device that the process uses:
+
+* `calls` and `errors`
+* `bytes` that were really read or written
+* `buffers`: how many pieces of memory the program passed. A `readv` or `writev` call can pass many, so this shows the batching.
+* `time_us`: the total time inside these calls
+
+```console
+sudo bazel-bin/observer/observer --io PID
+OBSERVER_OPTIONS=--io ./run.sh io-intensive net     # the same through run.sh
+```
+
+It is off by default, because it makes every read and write a bit slower (see the cost below). Without the option, its kernel programs are not even loaded.
+
+**How it works.** The kernel side is `observer/io.bpf.c`. It uses the start and end tracepoints of nine system calls: `read`, `pread64`, `readv`, `recvfrom`, `write`, `pwrite64`, `writev`, `sendto` and `fsync`.
+
+1. **When a call starts,** the first argument is the file descriptor, a small number. The program looks it up in the process's table of open files (`task->files->fdt->fd[]`) and saves what it finds, together with the time.
+2. **The first time it sees a file or socket,** it also reads what it is: the type, the file name, or the ports of a TCP socket.
+3. **When the call ends,** its return value is the number of bytes. The program adds it to the counters of that file or socket. The counters are per CPU, so no locks are needed.
+
+**The descriptor alone is not enough.** After `close()`, Linux gives the same number to the next file. This happens in every workload here: each socket consumer first reads `libc.so.6` as number 3, and then its socket gets number 3 too. With the number as the only key, the two would be mixed. The observer therefore looks up the file again at every call and uses the number, the inode and the device together.
+
+**Example.** One second of `results/io/io-intensive-iovec-consumer.json`:
+
+```json
+"io":[
+ {"fd":3,"type":"inet_socket","local_port":42752,"remote_port":12026,"read":{"calls":23,"errors":0,"buffers":1472,"bytes":39744,"time_us":156.1}},
+ {"fd":4,"type":"file","name":"updates.log","write":{"calls":1450,"errors":0,"buffers":1450,"bytes":74599,"time_us":4623.6},"fsync":{"calls":1450,"errors":0,"time_us":991031.7}},
+ {"fd":1,"type":"device","name":"null","write":{"calls":9,"errors":0,"buffers":9,"bytes":36864,"time_us":13.0}}]
+```
+
+In the real output this is one line.
+
+### Check with known numbers
+
+We wrote a small program that makes a fixed number of calls. It closes its first file and opens a second one, which gets the same number (8). Every count matched exactly. The output is in `results/io/check.txt`.
+
+| Resource | Expected | Observer |
+| --- | --- | --- |
+| First file, number 8 | 1,000 writes, 100,000 bytes; 300 reads, 15,000 bytes; 5 `fsync` | the same |
+| Second file, also number 8 | 500 `writev` with 2,000 buffers, 50,000 bytes; 7 failed reads | the same |
+| Pipe | 200 writes and 200 reads, 12,800 bytes each | the same |
+| UNIX socket pair | 150 sends and 150 receives, 4,800 bytes each | the same |
+
+The workloads agree as well: 10,000 TCP messages of 27 bytes are 270,000 bytes, and 10,000 UNIX messages of 32 bytes are 320,000 bytes. The observer reports exactly these numbers.
+
+### What it shows
+
+We recorded the consumers again with `--io`. The files are in `results/io/`. This is how each consumer receives its messages:
+
+| Consumer | Messages | Reads from the socket | Bytes | Messages per read | Time in these reads |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| market-data `shm` | 100 | 0 | 0 | - | 0 ms |
+| market-data `unix` | 100 | 101 | 3,200 | 1 | 0.24 ms |
+| market-data `net` | 100 | 101 | 2,700 | 1 | 0.16 ms |
+| io-intensive `shm` | 10,000 | 0 | 0 | - | 0 ms |
+| io-intensive `unix` | 10,000 | 10,001 | 320,000 | 1 | 21.3 ms |
+| io-intensive `net` | 10,000 | 10,003 | 270,000 | 1 | 14.0 ms |
+| io-intensive `iovec` | 10,000 | 161 | 270,000 | 62 | 1.8 ms |
+| cpu-intensive `unix` | 10,000 | 10 | 40,000 | 1,000 | 7,524 ms |
+| cpu-intensive `net` | 10,000 | 10,001 | 40,000 | 1 | 7.9 ms |
+
+And this is everything that the `io-intensive` consumers do with their messages:
+
+![Calls and time per resource in io-intensive](plots/io-per-resource.png)
+
+* **Same data, 62 times fewer calls.** `iovec` receives the same 270,000 bytes as `net`, but with 161 calls instead of 10,003. The time spent receiving drops from 14.0 ms to 1.8 ms.
+* **It hardly matters for this program.** Receiving is at most 0.3% of the time spent in these calls. The `fsync` of `updates.log` takes 6.9 to 7.2 s, over 99%. The consumer waits about 0.7 ms for the disk to save a line of about 50 bytes.
+* **The same batching is missing where it would help.** The consumer also prints one line per message, but the C library collects them: 268,894 bytes go to the standard output in 66 calls. The lines for `updates.log` are written and saved one by one, with 10,000 `write` and 10,001 `fsync` calls. Saving every 64 messages instead would remove most of the waiting, but a crash could then lose up to 64 messages. `SYNC_INTERVAL` in the workload is the setting for this. We did not change it.
+* **With shared memory, the messages are not in the list at all.** The `shm` consumers read nothing except a library at the start. The data arrives through memory, which only the page faults show.
+* **A long read is not always slow.** The `cpu-intensive` `unix` consumer spends 7.5 s in 10 reads. It is not receiving during that time: it waits for the producer to compute the numbers.
+
+### Cost
+
+The same program as in the check, but in a loop of 1,000,000 calls. Each value is the median of 10 loops.
+
+| Setup | `getppid` (not I/O) | `read` of 1 byte from `/dev/zero` |
+| --- | ---: | ---: |
+| No observer | 77 ns | 100 ns |
+| Observer | 279 ns | 316 ns |
+| Observer with `--io` | 275 ns | 532 ns |
+
+* **Calls that are not I/O do not get slower.** The programs are attached only to the nine calls above.
+* **Each read or write gets about 216 ns slower,** which is as much as the rest of the observer adds. The most likely reason is the lookup at every call: it follows a chain of pointers through the kernel, and each step is a checked read. We did not measure the steps one by one.
+* **For `io-intensive` this is small.** About 30,000 such calls cost 6.5 ms in a run of 7 s, or 0.1%. A program that makes 1,000,000 small reads per second would lose about 22% of a CPU, and that is why the option is off by default.
+* **It could be cheaper.** The result of the lookup could be remembered for each descriptor until the program closes it. The observer would then also have to follow `close`, `dup2` and every other way a number can change its meaning. We chose the simple version that is always right.
+
+The "no observer" values were measured again on their own. In the first measurement, the observer of the previous test was still shutting down, which made these calls look up to twice as slow (they are also in `check.txt`).
 
 ## Bonus: message age (tick to consumer)
 
@@ -616,7 +709,7 @@ python3 tools/plot_results.py
 * **Per-CPU counters.** Each CPU updates its own copy without locks, and `main.c` adds them up once per second.
 * **Unmatched exits.** These are calls that were already running when the observer attached, or new threads returning from a `clone()` they never entered. We confirmed the second case with 2 and 8 threads.
 * **Cleanup.** `exit()` never returns, so its start time is deleted when the thread ends. Otherwise the map would slowly fill up.
-* **Three BPF files.** The scheduler and the memory part have their own BPF objects (`scheduler.bpf.c` and `memory.bpf.c`), so each file does one job. The scheduler hooks check the thread they receive as an argument, because the current thread is often a different one.
+* **Four BPF files.** The scheduler, the memory and the I/O part have their own BPF objects (`scheduler.bpf.c`, `memory.bpf.c` and `io.bpf.c`), so each file does one job. The scheduler hooks check the thread they receive as an argument, because the current thread is often a different one.
 * **Memory for the histograms.** The memory for all `syscall_latency` rows is reserved when the observer starts, about 11 MB on 20 CPUs. Before, each row was allocated inside the kernel program when its key was first used, which can fail. In an early test, 48 of 100 message ages were lost this way. In all 20 files in `results/`, the percentiles now cover every system call.
 
 ## Limits
@@ -627,6 +720,7 @@ python3 tools/plot_results.py
 * We ran inside a virtual machine. If the host takes the CPU away from it, the observer still counts that time as running.
 * If a thread was already running when the observer attached, its time is counted from its next context switch. `run.sh` avoids this by starting the process paused.
 * Page faults are counted only when a thread of the process causes them itself. If the kernel touches its memory for it from another thread, they are missed.
+* `--io` does not count `recvmsg`, `sendmsg`, `sendfile`, `io_uring` or files that are mapped into memory. The workloads do not use them for their messages. Bytes written to a file have reached the kernel, not yet the disk.
 * The memory in use is read once per second, so a short peak in between is not seen.
 * Percentiles are rounded up to the end of their bucket, so they can be up to 25% too high.
 * The tracepoints run for every process on the machine, so processes we do not watch also pay a small cost per system call.

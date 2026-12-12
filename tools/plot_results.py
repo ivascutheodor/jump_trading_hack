@@ -438,6 +438,56 @@ def plot_shared_memory():
     save(figure, "shared-memory-cpu-intensive.png")
 
 
+def total_io(ipc, types, operation, field):
+    """Add up one --io counter of the io-intensive consumer over its run."""
+    path = RESULTS / "io" / f"io-intensive-{ipc}-consumer.json"
+    samples = [json.loads(line) for line in path.read_text().splitlines()]
+    return sum(resource[operation][field] for sample in samples
+               for resource in sample["io"]
+               if resource["type"] in types and operation in resource
+               and resource.get("name") != "libc.so.6")
+
+
+def plot_io():
+    """Calls and time of io-intensive, split by what they were used for."""
+    sockets = ("unix_socket", "inet_socket")
+    uses = {
+        "read from the socket": (sockets, "read", "#257de0"),
+        "write to updates.log": (("file",), "write", "#f47230"),
+        "fsync of updates.log": (("file",), "fsync", "#6a4ce2"),
+    }
+    variants = VARIANTS["io-intensive"]
+    figure, panels = plt.subplots(1, 2, sharey=True, figsize=(11, 4.4),
+                                  layout="constrained")
+    for panel, field, title, scale in zip(
+            panels, ("calls", "time_us"), ("number of calls", "time in milliseconds"),
+            (1, 1000)):
+        for row, ipc in enumerate(variants):
+            for offset, (name, (types, operation, color)) in enumerate(uses.items()):
+                value = total_io(ipc, types, operation, field) / scale
+                position = row + (offset - 1) * 0.26
+                if value:
+                    panel.barh(position, value, 0.22, color=color)
+                panel.annotate(f"{value:,.0f}" if value >= 10 or not value
+                               else f"{value:.1f}", (max(value, 1), position),
+                               (5, 0), textcoords="offset points", va="center",
+                               fontsize=8, color=MUTED)
+        panel.set_xscale("log")
+        panel.set_xlim(1, 40000)
+        panel.set_title(f"{title} (log scale)", fontsize=11)
+        panel.xaxis.set_major_formatter(FuncFormatter(lambda x, _: f"{x:,.0f}"))
+        panel.xaxis.set_minor_locator(NullLocator())
+        panel.tick_params(length=0)
+        panel.grid(axis="x")
+    panels[0].set_yticks(range(len(variants)), variants, color=TEXT)
+    panels[0].invert_yaxis()
+    handles = [plt.Rectangle((0, 0), 1, 1, color=color)
+               for _, _, color in uses.values()]
+    figure.legend(handles, uses, ncols=3, frameon=False, loc="outside lower center")
+    figure.suptitle("io-intensive consumer: 10,000 messages", fontsize=13)
+    save(figure, "io-per-resource.png")
+
+
 def main():
     for workload in VARIANTS:
         plot_histograms(workload)
@@ -448,6 +498,7 @@ def main():
     plot_age_io()
     plot_wait_modes()
     plot_shared_memory()
+    plot_io()
 
 
 if __name__ == "__main__":
