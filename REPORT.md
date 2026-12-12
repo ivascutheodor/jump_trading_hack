@@ -622,6 +622,25 @@ Without the option nothing changes: no alerts, and the summary line only gains a
 
 **Cost.** In the `getppid()` loop of the next section (median of 5 rounds), a call took 239.6 ns with the observer and 253.6 ns with `--alert-us 1000`. This was a separate measurement, so compare these two numbers only with each other. Reading the two counters at every call start costs about 14 ns. Sending an alert costs more, but only slow calls send one.
 
+### Top N slowest calls in each interval
+
+**What it does.** With `--top N` (1 to 32) next to `--alert-us`, each summary line ends with a `slowest` list: the N slowest calls of that second, slowest first, with the same fields as an alert. Without `--top`, the summary line does not change.
+
+```json
+"slowest":[{"timestamp":1797082376.711235,"tid":87208,"syscall":"fsync","duration_us":2636.4,"runnable_us":0.0,"sleeps":2,"ret":0},{"timestamp":1797082376.651263,"tid":87208,"syscall":"fsync","duration_us":2320.4,"runnable_us":0.0,"sleeps":2,"ret":0}, ...]
+```
+
+**How it works.** It is built in user space from the alerts, so the kernel side has no new map and no locks. `alerts.c` keeps an array of at most N alerts, sorted from slowest to fastest. Each alert from the ring buffer goes into its place, like one step of insertion sort. When the array is full, a new alert replaces the fastest one only if it is slower. Each summary prints the array and empties it.
+
+**Limit.** It only sees calls over the `--alert-us` threshold, because only those reach user space. If fewer than N calls in a second are over the threshold, the list is shorter. `--top` without `--alert-us` is refused, because then no call would reach it.
+
+**Check.** We ran the `io-intensive` `unix` consumer with `--alert-us 1000 --top 5`, once on an idle machine and once next to two busy loops per CPU. For every second, we computed the 5 slowest from that second's alert lines and compared them with `slowest`. They were the same in all 6 seconds of the idle run and all 31 seconds of the busy run. The files are `results/alerts/io-intensive-unix-consumer-top5*.json`.
+
+**What it shows.**
+
+* **Idle machine.** All 30 entries are `fsync` calls that slept twice and almost never waited for a CPU. The slowest call of each second took 2.4 to 10.0 ms, while the median `fsync` takes about 0.7 ms. So the worst cases are the disk, as in the alerts above.
+* **Busy machine.** The busy loops stopped after 30 s, so the last 2 of the 31 seconds were idle. In the other 29, the slowest call of each second took 11.9 to 144 ms. In 100 of the 155 entries, the call waited for a CPU for more than 1 ms. In 80 of those 100, that wait is within 0.25 ms of 4, 8 or 12 ms. The kernel is built with `CONFIG_HZ=250`, so one scheduler tick is 4 ms. Our guess is that the woken thread waits for one or more ticks before it gets a CPU, but we did not check this.
+
 ## Bonus: cost of the observer
 
 We timed a loop of `getppid()`, one of the cheapest system calls, so the added cost is easy to see. Each value is the median of 3 rounds. The loop made 3,000,000 calls per round, or 100,000 under `strace`.

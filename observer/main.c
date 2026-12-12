@@ -45,6 +45,7 @@ static const struct option options[] = {
 	{"alert-us", required_argument, NULL, 'a'},
 	{"duration", required_argument, NULL, 'd'},
 	{"io", no_argument, NULL, 'i'},
+	{"top", required_argument, NULL, 't'},
 	{0},
 };
 
@@ -73,7 +74,8 @@ static int parse_number(const char *str, long min, long max, long *value)
 static int usage(const char *program)
 {
 	fprintf(stderr,
-		"Usage: %s [--alert-us N] [--duration SECONDS] [--io] PID [unix|net]\n",
+		"Usage: %s [--alert-us N [--top N]] [--duration SECONDS] [--io] "
+		"PID [unix|net]\n",
 		program);
 	return 1;
 }
@@ -144,7 +146,7 @@ static void print_sample(pid_t pid, const struct syscall_stats *stats,
 			 const struct latency_reader *latency,
 			 const struct scheduler_reader *scheduler,
 			 const struct memory_reader *memory,
-			 const struct io_reader *io)
+			 const struct io_reader *io, struct alerts *alerts)
 {
 	unsigned long long calls = 0;
 	int bucket;
@@ -181,6 +183,10 @@ static void print_sample(pid_t pid, const struct syscall_stats *stats,
 		printf(",\"io\":");
 		io_print(io);
 	}
+	if (alerts->top_size) {
+		printf(",\"slowest\":");
+		alerts_print_top(alerts);
+	}
 	printf("}\n");
 	fflush(stdout);
 }
@@ -198,7 +204,7 @@ int main(int argc, char **argv)
 	struct alerts alerts = {0};
 	struct timespec next_sample;
 	struct stat pid_namespace;
-	long pid, alert_us = 0, duration = 0, samples = 0;
+	long pid, alert_us = 0, duration = 0, samples = 0, top = 0;
 	bool target_gone = false, watch_io = false;
 	int args, opt;
 	int ret = 1;
@@ -209,6 +215,7 @@ int main(int argc, char **argv)
 	 * --alert-us N: report each system call slower than N microseconds.
 	 * --duration N: stop after N seconds.
 	 * --io: report reads and writes for each file, socket or pipe.
+	 * --top N: also list the N slowest alerts of each interval.
 	 */
 	while ((opt = getopt_long(argc, argv, "", options, NULL)) != -1) {
 		if (opt == 'a' && !parse_number(optarg, 0, INT_MAX, &alert_us))
@@ -219,8 +226,13 @@ int main(int argc, char **argv)
 			watch_io = true;
 			continue;
 		}
+		if (opt == 't' && !parse_number(optarg, 1, MAX_TOP, &top))
+			continue;
 		return usage(argv[0]);
 	}
+	/* The list is built from the alerts, so it needs a threshold. */
+	if (top && !alert_us)
+		return usage(argv[0]);
 
 	/* The optional layout turns on the message age, for socket workloads. */
 	args = argc - optind;
@@ -311,7 +323,7 @@ int main(int argc, char **argv)
 		}
 	}
 
-	err = alerts_start(&alerts, skel->maps.alerts);
+	err = alerts_start(&alerts, skel->maps.alerts, top);
 	if (err) {
 		fprintf(stderr, "Failed to open the alert ring buffer: %s\n",
 			strerror(-err));
@@ -358,7 +370,8 @@ int main(int argc, char **argv)
 		delta = current;
 		stats_sub(&delta, &previous);
 		previous = current;
-		print_sample(pid, &delta, &latency, scheduler, memory, io);
+		print_sample(pid, &delta, &latency, scheduler, memory, io,
+			     &alerts);
 
 		if (target_gone) {
 			fprintf(stderr, "PID %ld has exited.\n", pid);

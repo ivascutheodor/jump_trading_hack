@@ -13,21 +13,15 @@ static __s64 to_ns(const struct timespec *time)
 	return time->tv_sec * NSEC_PER_SEC + time->tv_nsec;
 }
 
-/* Called by ring_buffer__poll() for each alert the kernel submitted. */
-static int print_alert(void *ctx, void *data, size_t size)
+/* Print the JSON fields of one alert, without the braces. */
+static void print_fields(const struct alerts *alerts,
+			 const struct alert *alert)
 {
-	const struct alerts *alerts = ctx;
-	const struct alert *alert = data;
-	const char *name;
-	__s64 time_ns;
+	const char *name = syscall_name(alert->syscall);
+	__s64 time_ns = alert->time_ns + alerts->realtime_offset_ns;
 
-	if (size < sizeof(*alert))
-		return 0;
-
-	name = syscall_name(alert->syscall);
-	time_ns = alert->time_ns + alerts->realtime_offset_ns;
-	printf("{\"alert\":\"slow_syscall\",\"timestamp\":%lld.%06lld",
-	       time_ns / NSEC_PER_SEC, time_ns % NSEC_PER_SEC / 1000);
+	printf("\"timestamp\":%lld.%06lld", time_ns / NSEC_PER_SEC,
+	       time_ns % NSEC_PER_SEC / 1000);
 	printf(",\"tid\":%u", alert->tid);
 	if (name)
 		printf(",\"syscall\":\"%s\"", name);
@@ -36,21 +30,81 @@ static int print_alert(void *ctx, void *data, size_t size)
 	printf(",\"duration_us\":%.1f", alert->duration_ns / NSEC_PER_USEC);
 	printf(",\"runnable_us\":%.1f", alert->runnable_ns / NSEC_PER_USEC);
 	printf(",\"sleeps\":%llu", (unsigned long long)alert->sleeps);
-	printf(",\"ret\":%lld}\n", (long long)alert->ret);
+	printf(",\"ret\":%lld", (long long)alert->ret);
+}
+
+/* Keep the alert if it is one of the top_size slowest of this interval. */
+static void add_to_top(struct alerts *alerts, const struct alert *alert)
+{
+	int i = alerts->top_count;
+
+	if (alerts->top_size == 0)
+		return;
+
+	if (i == alerts->top_size) {
+		/* Full: drop the fastest, if this call is slower. */
+		if (alert->duration_ns <= alerts->top[i - 1].duration_ns)
+			return;
+		i--;
+	} else {
+		alerts->top_count++;
+	}
+
+	/* Move faster calls down one place, so the array stays sorted. */
+	while (i > 0 && alerts->top[i - 1].duration_ns < alert->duration_ns) {
+		alerts->top[i] = alerts->top[i - 1];
+		i--;
+	}
+	alerts->top[i] = *alert;
+}
+
+/* Called by ring_buffer__poll() for each alert the kernel submitted. */
+static int on_alert(void *ctx, void *data, size_t size)
+{
+	struct alerts *alerts = ctx;
+	const struct alert *alert = data;
+
+	if (size < sizeof(*alert))
+		return 0;
+
+	printf("{\"alert\":\"slow_syscall\",");
+	print_fields(alerts, alert);
+	printf("}\n");
 	fflush(stdout);
+
+	add_to_top(alerts, alert);
 	return 0;
 }
 
-int alerts_start(struct alerts *alerts, const struct bpf_map *map)
+void alerts_print_top(struct alerts *alerts)
+{
+	int i;
+
+	printf("[");
+	for (i = 0; i < alerts->top_count; i++) {
+		printf("%s{", i ? "," : "");
+		print_fields(alerts, &alerts->top[i]);
+		printf("}");
+	}
+	printf("]");
+
+	alerts->top_count = 0; /* start the next interval empty */
+}
+
+int alerts_start(struct alerts *alerts, const struct bpf_map *map,
+		 int top_size)
 {
 	struct timespec realtime, monotonic;
+
+	alerts->top_size = top_size;
+	alerts->top_count = 0;
 
 	clock_gettime(CLOCK_REALTIME, &realtime);
 	clock_gettime(CLOCK_MONOTONIC, &monotonic);
 	alerts->realtime_offset_ns = to_ns(&realtime) - to_ns(&monotonic);
 
 	alerts->buffer =
-		ring_buffer__new(bpf_map__fd(map), print_alert, alerts, NULL);
+		ring_buffer__new(bpf_map__fd(map), on_alert, alerts, NULL);
 	if (!alerts->buffer)
 		return -errno;
 	return 0;
