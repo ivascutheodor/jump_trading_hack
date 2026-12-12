@@ -46,8 +46,10 @@ Besides the required metrics, we added:
 ├── wait-modes/             our own workload: sleep or spin while waiting
 ├── dashboard/              live window
 ├── tools/                  plotting script, start-up test
-├── run.sh                  runs a workload with the observer
-├── results/  plots/        recorded data and charts
+├── run_all.sh              compiles everything, runs every workload and checks it
+├── run.sh                  runs one workload with the observer
+├── results/  plots/        our recorded data and charts
+├── output/                 new runs go here, so results/ never changes
 ├── REPORT.md               the main report
 ├── DETAILED_REPORT.md      this file
 ├── README.md               the assignment, and how to run our solution
@@ -130,11 +132,11 @@ When is it worth it? If every microsecond counts and cores are available, as in 
 ./dashboard/live.sh market-data-shm-futex market-data-shm-poll
 ```
 
-`run.sh` passes the options `--wait` and `--work` to the programs. The consumer also writes its latencies to `results/<workload>-<ipc>-latency.json`. With the observer attached, the typical latencies were almost the same (13.3us and 0.18us in `market-data`).
+`run.sh` passes the options `--wait` and `--work` to the programs. The consumer also writes its latencies to `output/<workload>-<ipc>-latency.json`. With the observer attached, the typical latencies were almost the same (13.3us and 0.18us in `market-data`).
 
 ## How we measured
 
-* `run.sh` ran each workload and IPC variant once per role, with the observer on the consumer, then on the producer. The raw data is in `results/`.
+* `run.sh` ran each workload and IPC variant once per role, with the observer on the consumer, then on the producer. The raw data is in `results/`. The scripts now write to `output/` instead, so that new runs do not replace the submitted data.
 * Machine: Intel i7-13645HX laptop, WSL2 virtual machine with Ubuntu 24.04, kernel 6.18, 20 CPUs, ext4. This is not the course VM, so timings will differ there. Counts should change much less.
 * The observed process starts paused and continues once the observer is attached. Otherwise `market-data` ends in about 5 ms, before the observer is ready.
 * Each total therefore includes about 40 startup calls, such as loading libraries.
@@ -675,7 +677,7 @@ Without the option nothing changes: no alerts, and the summary line only gains a
 **How it works.**
 
 * **Threshold.** `main.c` sets the read-only global `alert_threshold_ns` before loading the program, like the target PID. The verifier sees it as a constant, so when it is 0 the alert code is removed.
-* **Kernel side.** When a call returns and took longer than the threshold, the program reserves room for one 48-byte `struct alert` in a `BPF_MAP_TYPE_RINGBUF` map of 256 KB (`bpf_ringbuf_reserve()`), fills it in and hands it to user space (`bpf_ringbuf_submit()`). If user space has fallen behind and the buffer is full, the reserve fails and the alert is counted in `dropped_alerts`.
+* **Kernel side.** When a call returns and took longer than the threshold, the program reserves room for one `struct alert` (184 bytes, of which 136 are for the stack) in a `BPF_MAP_TYPE_RINGBUF` map of 256 KB (`bpf_ringbuf_reserve()`), fills it in and hands it to user space (`bpf_ringbuf_submit()`). If user space has fallen behind and the buffer is full, the reserve fails and the alert is counted in `dropped_alerts`.
 * **Where the time went.** The kernel keeps two counters for each thread in its `task_struct`: the total time it waited for a CPU (`sched_info.run_delay`) and how many times it went to sleep by itself (`nvcsw`). The observer reads both when the call starts and when it returns. The difference belongs to this call. It reads them only when alerts are on.
 * **User side.** The main loop used to `sleep()` for 1 second between samples. Now it waits in `ring_buffer__poll()` until the next sample is due. The wait ends early for each alert, which is printed at once. The summary line still comes once per second.
 * **Dashboard.** It only reads lines with `syscall_duration_histogram`, so it skips the alerts.
@@ -706,7 +708,23 @@ Without the option nothing changes: no alerts, and the summary line only gains a
 
 **`market-data` `net`, 100us.** There are 3 alerts: `execve` (1.9 ms), `connect` (111us) and the first `recvfrom` (301us). That `recvfrom` slept once and returned 27 bytes, one message: the consumer was waiting for the producer's first price. No later `recvfrom` took 100us.
 
-**Cost.** In the `getppid()` loop of the next section (median of 5 rounds), a call took 239.6 ns with the observer and 253.6 ns with `--alert-us 1000`. This was a separate measurement, so compare these two numbers only with each other. Reading the two counters at every call start costs about 14 ns. Sending an alert costs more, but only slow calls send one.
+**Cost.** In the `getppid()` loop of the next section (median of 5 rounds), a call took 239.6 ns with the observer and 253.6 ns with `--alert-us 1000`. This was a separate measurement, so compare these two numbers only with each other. Reading the two counters at every call start costs about 14 ns. Sending an alert costs more, but only slow calls send one. This was measured before the stack was added. The stack is read only for calls that send an alert.
+
+### Stack of each slow call
+
+**What it does.** Each alert also has a `stack` field: the place in the program where the slow call was made. It is a list of up to 16 return addresses, the innermost first.
+
+**How it works.** While it fills the alert, the kernel side calls `bpf_get_stack()` with `BPF_F_USER_STACK`. The kernel follows the chain of frame pointers on the program's stack. If the stack cannot be read, the list is empty and the alert is still sent.
+
+**Example.** One `fsync` of `io-intensive` with UNIX sockets:
+
+```json
+"syscall":"fsync","duration_us":1265.4,"stack":["0x7556788a04c6","0x75567892c5a2","0x6464cf60cfa9","0x75567882a601","0x75567882a718","0x6464cf60c345"]
+```
+
+The addresses that start with `0x7556` are in the C library, and the ones that start with `0x6464` are in the consumer: the place in `main` that calls `fsync`, and the start of the program.
+
+**Limits.** The observer prints addresses, not function names. For names, it would also need the memory map of the process and the symbols of the program, as in `addr2line`. Code that was built without frame pointers can give fewer frames. The files in `results/alerts/` are older and do not have this field.
 
 ### Top N slowest calls in each interval
 
@@ -878,7 +896,7 @@ We ran the `cpu-intensive` `net` consumer 10 times with the dashboard open and 1
 
 ## Bonus: plotting script
 
-`tools/plot_results.py` reads `results/` and draws every chart in this report into `plots/`. It needs Python 3 and matplotlib. Run it again after `run.sh` to update the charts:
+`tools/plot_results.py` reads `results/` and draws every chart in this report into `plots/`. It needs Python 3 and matplotlib. New runs are written to `output/`. To draw them, copy the files to `results/` first:
 
 ```console
 python3 tools/plot_results.py

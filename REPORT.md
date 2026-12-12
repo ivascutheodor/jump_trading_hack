@@ -4,7 +4,7 @@ We built a tool that attaches to a running program and shows, every second, what
 
 Each part links to its full section in [DETAILED_REPORT.md](DETAILED_REPORT.md), which has all the numbers, the checks and the limits.
 
-**Contents:** [Project](#the-project) · [How to run it](#how-to-run-it) · [What we did](#what-we-did) · [The three questions](#the-three-questions) · [Our own ideas](#our-own-ideas) · [Bonuses from the list](#bonuses-from-the-list)
+**Contents:** [Project](#the-project) · [How to run it](#how-to-run-it) · [What we did](#what-we-did) · [The three questions](#the-three-questions) · [Our own ideas](#our-own-ideas) · [Bonuses from the list](#bonuses-from-the-list) · [How we used AI](#how-we-used-ai)
 
 ## The project
 
@@ -21,8 +21,10 @@ Each part links to its full section in [DETAILED_REPORT.md](DETAILED_REPORT.md),
 ├── wait-modes/             our own workload: sleep or spin while waiting
 ├── dashboard/              live window
 ├── tools/                  plotting script, start-up test
-├── run.sh                  runs a workload with the observer
-├── results/  plots/        recorded data and charts
+├── run_all.sh              compiles everything, runs every workload and checks it
+├── run.sh                  runs one workload with the observer
+├── results/  plots/        our recorded data and charts
+├── output/                 new runs go here, so results/ never changes
 ├── REPORT.md               this report
 ├── DETAILED_REPORT.md      every feature in full detail
 ├── README.md               the assignment, and how to run our solution
@@ -34,18 +36,18 @@ Files that end in `.bpf.c` run inside the kernel. The others are normal programs
 ## How to run it
 
 ```console
-bazel build //...
-./run.sh io-intensive net                              # run a workload with the observer
+./run_all.sh                                           # compile and run everything, about 5 minutes
+./run.sh io-intensive net                              # compile and run one workload with the observer
 sudo bazel-bin/observer/observer [options] PID         # or watch any running program
 ```
 
-`run.sh` takes a workload (`market-data`, `cpu-intensive`, `io-intensive`) and a way to send messages (`shm`, `unix`, `net`, `iovec`, `shm-futex`, `shm-poll`). The result is written to `results/`.
+`run.sh` takes a workload (`market-data`, `cpu-intensive`, `io-intensive`) and a way to send messages (`shm`, `unix`, `net`, `iovec`, `shm-futex`, `shm-poll`). The result is written to `output/`. The data we submit is in `results/`, and no script changes it. What has to be installed first is in the [README](README.md#setup).
 
 **Options of the observer.** All are off by default. With `run.sh`, put them in a variable: `OBSERVER_OPTIONS="--io" ./run.sh io-intensive net`.
 
 | Option | What it does |
 | --- | --- |
-| `--alert-us N` | Prints a line at once for every call slower than N microseconds, and says why it was slow |
+| `--alert-us N` | Prints a line at once for every call slower than N microseconds: why it was slow, and where in the program it was made |
 | `--top N` | Also lists the N slowest calls of each second. Needs `--alert-us` |
 | `--io` | Shows how much is read and written for each file, socket or pipe |
 | `--blkio` | Shows how long the disk takes for each request |
@@ -63,7 +65,7 @@ sudo bazel-bin/observer/observer [options] PID         # or watch any running pr
 
 ## What we did
 
-The required observer (TODO 1 to 6) is complete. On top of it, we cover **18 of the 22 bonus items** in the assignment (15 fully and 3 in part) and added **5 ideas of our own**. One feature often covers several items of the list, so there are fewer titles than items. The most important ones come first.
+The required observer (TODO 1 to 6) is complete. On top of it, we cover **19 of the 22 bonus items** in the assignment (16 fully and 3 in part) and added **5 ideas of our own**. One feature often covers several items of the list, so there are fewer titles than items. The most important ones come first.
 
 **Our own ideas,** not on the list of the assignment:
 
@@ -81,7 +83,7 @@ The required observer (TODO 1 to 6) is complete. On top of it, we cover **18 of 
 | --- | --- | --- |
 | 6. [Message age](#6-message-age) | message latency | With TCP, prices can be more than 6 s old when they arrive |
 | 7. [Comparison with other tools](#7-comparison-with-strace-perf-and-bpftrace) | comparison with `strace`, `perf trace` and `bpftrace` | The same counts as `strace`, about 250 times cheaper |
-| 8. [Alerts and top N](#8-alerts-and-top-n-slowest-calls) | ring buffer · latency alerts · top N slowest calls · extra CPU load | Tells if a slow call waited for the disk or for a CPU |
+| 8. [Alerts and top N](#8-alerts-and-top-n-slowest-calls) | ring buffer · latency alerts · top N slowest calls · stack of slow calls · extra CPU load | Tells if a slow call waited for the disk or for a CPU |
 | 9. [Running, blocked or waiting](#9-running-blocked-or-waiting-for-a-cpu) | CPU time and usage · context switches and migrations · waiting for a CPU · off-CPU time | `io-intensive` is blocked 95% of the time: the disk is the limit |
 | 10. [Reads and writes per file](#10-reads-and-writes-per-file-and-socket) | I/O per file, socket or pipe | The same data with 62 times fewer calls |
 | 11. [Page faults and memory](#11-page-faults-and-memory) | page faults · RSS memory | Makes shared memory visible: 50,000 messages, 4 page faults |
@@ -92,13 +94,13 @@ The required observer (TODO 1 to 6) is complete. On top of it, we cover **18 of 
 
 **Done in part:** command line options (`--duration`, but no interval or output file), new scenarios (extra CPU load, but no bursts or several consumers) and application metrics (message latency, but no queue depth).
 
-**Not done:** events when threads start and end, stack traces of slow calls, watching several processes at once, and log levels.
+**Not done:** events when threads start and end, watching several processes at once, and log levels.
 
 ## The three questions
 
 [Full answers](DETAILED_REPORT.md#questions), with the [tables of all runs](DETAILED_REPORT.md#results)
 
-`run.sh` ran every workload with the observer on the consumer, and again on the producer. The data is in `results/`. We used a laptop with Ubuntu 24.04 in WSL2 (kernel 6.18, 20 CPUs), so the times will be different on the course VM.
+We used `run.sh` to run every workload with the observer on the consumer, and again on the producer. The data is in `results/`. The machine is a laptop with Ubuntu 24.04 in WSL2 (kernel 6.18, 20 CPUs), so the times will be different on the course VM.
 
 | System calls per message, both sides | `shm` | `unix` | `net` | `iovec` |
 | --- | ---: | ---: | ---: | ---: |
@@ -417,3 +419,33 @@ It also reports the CPU usage, the context switches (by itself or forced) and th
 [Full section](DETAILED_REPORT.md#bonus-plotting-script)
 
 `tools/plot_results.py` reads the recorded data in `results/` and draws every chart of this report, except the picture of the dashboard. After a new run, the charts can be updated with one command.
+
+## How we used AI
+
+We used an LLM, Claude (through Claude Code), for most of this project: it wrote most of the code and the scripts, and the text of both reports and of our part of the README. Commits made with it carry a `Co-Authored-By: Claude` line.
+
+**How we worked with it:**
+
+1. **We chose what to build.** We went through the list of bonuses, picked the ones that say something about trading systems, and added ideas of our own, such as spinning against sleeping. We divided the features between the two of us.
+2. **One feature at a time.** For each one, we first agreed on a short plan: which events in the kernel, which data to keep, and what it would cost. Then Claude wrote the code.
+3. **We ran it.** Loading programs into the kernel needs root, so we ran the tests ourselves on our machines, and looked at the results before the code was added.
+4. **We asked for explanations.** After a feature worked, we had Claude explain it in simple words, with the important lines of the code.
+
+**We did not trust a result only because it looked right.** An LLM can write code that runs but counts the wrong thing. So the numbers were checked against something independent:
+
+| What | Checked against |
+| --- | --- |
+| Number of system calls | `strace -c` |
+| Context switches, CPU time, page faults, memory | The kernel's own counters, with small test programs |
+| Reads and writes per file | A program with a known number of calls and bytes |
+| Message age | The consumer's own log |
+| Alerts | The number of slow calls in the histogram |
+
+**These checks found real mistakes.** Some examples:
+
+* Our first "without the observer" times for `--io` were twice as high as they should be. The observer of the previous test was still stopping. We measured them again.
+* The plan for `--io` was to look up a file only the first time. Linux reuses file numbers, so this would have mixed two files. It now looks up the file at every call.
+* An early version lost 48 of 100 message ages, because the kernel could not reserve memory at that moment. The memory is now reserved at the start.
+* Some numbers in the text did not match the data files. We recalculated them from `results/`.
+
+Where we only have a guess for the reason of a result, the reports say so.

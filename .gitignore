@@ -1,0 +1,5 @@
+# Built by Bazel
+/bazel-*
+/MODULE.bazel.lock
+# Written by run.sh and the other scripts. The submitted data is in results/.
+/output/

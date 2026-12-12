@@ -1,12 +1,13 @@
 #!/bin/bash
 # Repeats the comparison of the two wait modes without the observer, and then
 # 3 times with a busy program on the consumer's CPU. No root; takes 5 minutes.
-# Output: results/wait-modes-repeated.json (one JSON object per run)
+# Output: output/wait-modes-repeated.json (one JSON object per run)
 
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-out=$root/results/wait-modes-repeated.json
+out=$root/output/wait-modes-repeated.json
+mkdir -p "$root/output"
 bin=$root/bazel-bin/wait-modes
 consumer_cpu=2
 producer_cpu=4

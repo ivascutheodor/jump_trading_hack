@@ -237,18 +237,21 @@ Your solution is evaluated based on:
 The results and their explanations are in [REPORT.md](REPORT.md), and in full detail in [DETAILED_REPORT.md](DETAILED_REPORT.md). Build everything with `bazel build //...`, then:
 
 ```console
-./run.sh <workload> <ipc> [role]          # one run, output in results/<workload>-<ipc>-<role>.json
+./run_all.sh                              # compile and run everything, output in output/
+./run.sh <workload> <ipc> [role]          # one run, output in output/<workload>-<ipc>-<role>.json
 sudo bazel-bin/observer/observer [options] PID [unix|net]
 ```
+
+The data we submit is in `results/`. The scripts write to `output/`, so they never change it. With `run.sh`, give the options in a variable: `OBSERVER_OPTIONS="--io" ./run.sh io-intensive net`.
 
 The observer prints one JSON line per second and stops by itself when the process exits. `unix` or `net` also measures the age of the received messages. Options, all off by default:
 
 | Option | What it adds |
 | --- | --- |
-| `--alert-us N` | One JSON line, as soon as it happens, for each system call slower than N microseconds, with how long it waited for a CPU and how often it slept (ring buffer) |
+| `--alert-us N` | One JSON line, as soon as it happens, for each system call slower than N microseconds, with how long it waited for a CPU, how often it slept and the place in the program that made it (ring buffer) |
 | `--top N` | With `--alert-us`: the N slowest of those calls in each second, as `slowest` |
 | `--duration SECONDS` | Stop after this many seconds |
 | `--io` | Reads, writes and `fsync` for each file, socket and pipe |
 | `--blkio` | How long the disks take to serve each request: reads, writes and flushes (whole machine) |
 
-**Start-up with and without cached files.** `sudo tools/warmup.sh [ROUNDS]` runs the `market-data` `net` consumer right after emptying the page cache, then again with its files in memory, ROUNDS times (default 5). The output goes to `results/warmup/{cold,warm}-N.json`. The results are in [this section](REPORT.md#4-start-up-with-and-without-cached-files).
+**Start-up with and without cached files.** `sudo tools/warmup.sh [ROUNDS]` runs the `market-data` `net` consumer right after emptying the page cache, then again with its files in memory, ROUNDS times (default 5). The output goes to `output/warmup/{cold,warm}-N.json`. The results are in [this section](REPORT.md#4-start-up-with-and-without-cached-files).

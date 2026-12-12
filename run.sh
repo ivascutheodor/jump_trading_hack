@@ -5,7 +5,8 @@
 #             shm-futex | shm-poll (our wait-modes programs, not io-intensive)
 #   role:     consumer (default) | producer
 # Options for the observer: OBSERVER_OPTIONS="--io --alert-us 1000" ./run.sh ...
-# Output:     results/<workload>-<ipc>-<role>.json (one JSON object per line)
+# Output:     output/<workload>-<ipc>-<role>.json (one JSON object per line).
+#             OUTPUT_DIR changes the folder. results/ holds the submitted data.
 
 set -euo pipefail
 
@@ -72,9 +73,10 @@ cd "$root"
 bazel build //... >/dev/null
 
 bin=$root/bazel-bin
-out=$root/results/$workload-$ipc-$role.json
+out_dir=${OUTPUT_DIR:-$root/output}
+out=$out_dir/$workload-$ipc-$role.json
 log=$(mktemp)
-mkdir -p "$root/results"
+mkdir -p "$out_dir"
 
 pids=()
 target=
@@ -104,7 +106,7 @@ start() {
 	local command=($(pin "$1") "$bin/$programs-$1" "${options[@]}")
 
 	if [ "$dir" = wait-modes ] && [ "$1$role" = consumerconsumer ]; then
-		command+=("--latency-file=$root/results/$workload-$ipc-latency.json")
+		command+=("--latency-file=$out_dir/$workload-$ipc-latency.json")
 	fi
 	if [ "$1" != "$role" ]; then
 		"${command[@]}" >/dev/null &

@@ -1,16 +1,17 @@
 #!/bin/bash
-# Cold start against warm start: runs the market-data net consumer under the
-# observer right after the page cache was emptied (cold), then once more
-# (warm), ROUNDS times. Needs root and a build of //...
+# Start-up with and without cached files: runs the market-data net consumer
+# under the observer right after the page cache was emptied (cold), then once
+# more (warm), ROUNDS times. Needs root and a build of //...
 # Usage: sudo tools/warmup.sh [ROUNDS]
-# Output: results/warmup/{cold,warm}-N.json
+# Output: output/warmup/{cold,warm}-N.json
 
 set -euo pipefail
 
 rounds=${1:-5}
 root=$(cd "$(dirname "$0")/.." && pwd)
 bin=$root/bazel-bin
-out=$root/results/warmup
+out_dir=${OUTPUT_DIR:-$root/output}
+out=$out_dir/warmup
 log=$(mktemp)
 mkdir -p "$out"
 
@@ -41,4 +42,6 @@ for round in $(seq "$rounds"); do
 	observe "$out/warm-$round.json"
 done
 rm -f "$log"
+# This runs as root, but the files should belong to the user who started it.
+[ -z "${SUDO_UID:-}" ] || chown -R "$SUDO_UID:$SUDO_GID" "$out_dir"
 echo "Results: $out"
