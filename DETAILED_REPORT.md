@@ -724,7 +724,7 @@ Without the option nothing changes: no alerts, and the summary line only gains a
 
 The addresses that start with `0x7556` are in the C library, and the ones that start with `0x6464` are in the consumer: the place in `main` that calls `fsync`, and the start of the program.
 
-**Limits.** The observer prints addresses, not function names. For names, it would also need the memory map of the process and the symbols of the program, as in `addr2line`. Code that was built without frame pointers can give fewer frames. The files in `results/alerts/` are older and do not have this field.
+**Limits.** The observer prints addresses, not function names. For names, it would also need the memory map of the process and the symbols of the program, as in `addr2line`. Code that was built without frame pointers can give fewer frames. On Ubuntu 24.04, for example, the list for `fsync` goes from the C library directly to the code that starts `main`: the place in `main` itself is missing, because the small `fsync` function in that C library does not save a frame. The example above is from a machine with a newer C library, where it is included. The files in `results/alerts/` are older and do not have this field.
 
 ### Top N slowest calls in each interval
 

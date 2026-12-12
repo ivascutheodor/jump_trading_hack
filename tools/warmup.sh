@@ -24,9 +24,17 @@ observe() {
 	sleep 0.5
 	bash -c 'kill -STOP $$; exec "$0"' "$bin/market-data/md-net-consumer" >/dev/null &
 	consumer=$!
+	: >"$log" # the line of the previous run must not count for this one
 	"$bin/observer/observer" --blkio "$consumer" net >"$1" 2>"$log" &
 	observer=$!
-	until grep -q "^Watching PID" "$log"; do sleep 0.1; done
+	until grep -q "^Watching PID" "$log"; do
+		if ! ps -p "$observer" >/dev/null; then
+			cat "$log" >&2
+			kill -KILL "$consumer" "$producer"
+			exit 1
+		fi
+		sleep 0.1
+	done
 	kill -CONT "$consumer"
 	wait "$producer" "$consumer" "$observer" # the observer stops by itself
 }

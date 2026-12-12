@@ -310,7 +310,7 @@ On the idle machine, almost all of them are `fsync` calls that wait for the disk
 {"alert":"slow_syscall",...,"syscall":"fsync","duration_us":1265.4,"runnable_us":0.0,"sleeps":2,"ret":0,"stack":["0x7556788a04c6","0x75567892c5a2","0x6464cf60cfa9","0x75567882a601","0x75567882a718","0x6464cf60c345"]}
 ```
 
-All 91 alerts of that run had the same 6 frames. The `0x7556...` addresses are in the C library (the `fsync` wrapper, and the code that starts `main`). The `0x6464...` ones are in the consumer: the place in `main` that calls `fsync`, and `_start`. The observer prints raw addresses. Turning them into function names needs the process's memory map and `addr2line`, which we did not add. A program built without frame pointers can give fewer frames.
+All 91 alerts of that run had the same 6 frames. The `0x7556...` addresses are in the C library (the `fsync` wrapper, and the code that starts `main`). The `0x6464...` ones are in the consumer: the place in `main` that calls `fsync`, and `_start`. The observer prints raw addresses. Turning them into function names needs the process's memory map and `addr2line`, which we did not add. A program or library built without frame pointers can give fewer frames: on Ubuntu 24.04, the place in `main` is missing for `fsync`.
 
 ### 9. Running, blocked or waiting for a CPU
 
