@@ -325,6 +325,50 @@ The scheduler part does not run on system calls, so it adds nothing measurable t
 
 This is about 0.14us per context switch for the observed process, and 0.1us for every other process. We did not measure the cost of the message age hooks, which run only on `recvfrom`.
 
+## Bonus: live dashboard
+
+The JSON lines are exact, but hard to follow while a program runs. The dashboard draws them as they arrive, so changes are visible within a second or two.
+
+![The dashboard replaying three recorded io-intensive runs](dashboard/screenshot.png)
+
+The picture replays three files from `results/`: the `io-intensive` consumer with `net`, `unix` and `shm`. It shows the main findings of this report together:
+
+* With TCP, messages get older every second, up to 7.5 s. With UNIX sockets they stay near 0.1 s.
+* In all three variants the process is blocked about 95% of the time, and `fsync` is the reason.
+* Only `shm` uses `futex`.
+
+### How to run it
+
+```console
+./dashboard/live.sh                                  # io-intensive net, unix and shm, then cpu-intensive net, in a loop
+./dashboard/live.sh market-data-net io-intensive-shm # only these
+./dashboard/live.sh --replay                         # recorded results, without root
+```
+
+Close the window to stop. It needs a desktop with X11 or XWayland and OpenGL 3.3. The first build downloads the libraries and takes about a minute.
+
+### How it works
+
+* **The observer is still only C, eBPF and libbpf.** The dashboard is a separate C++ program that reads the observer's output through a pipe. It uses Dear ImGui, ImPlot and GLFW.
+* **It has its own Bazel module** in `dashboard/`, so building the observer does not download or need any graphics library. Bazel builds the libraries from source, including the X11 ones, so it does not depend on the packages of one distribution. We built and ran it only on Ubuntu 24.04.
+* **The heat map** needs more detail than the 5 buckets of `syscall_duration_histogram`. The observer now also prints `duration_buckets`: pairs of bucket number and calls, with 4 buckets for each power of two. The kernel program already counted them for the percentiles, so nothing was added there. The files in `results/` are older and do not have this field, so a replay shows the 5 wide buckets.
+* **Message age** uses a logarithmic axis, because it goes from microseconds to seconds.
+
+### Does it disturb the program we measure?
+
+`live.sh` gives the consumer, the producer, the observer and the dashboard different CPUs, if the machine has at least 8. The dashboard redraws 20 times per second and uses about 3% of one CPU with a graphics card, or 42% without one.
+
+We ran the `cpu-intensive` `net` consumer 10 times with the dashboard open and 10 times without it, in alternating order and without the observer. Medians:
+
+| | Run time | CPU time | Times interrupted |
+| --- | ---: | ---: | ---: |
+| Without the dashboard | 8.02 s | 8.03 s | 30 |
+| With the dashboard | 8.38 s | 8.37 s | 22 |
+
+* The consumer is not interrupted more often, so the pinning works.
+* It still needs about 4% more CPU time. Our guess is that the programs share the cache and the power limit of the processor, but we did not verify this.
+* This is why `run.sh` does not use the dashboard, and every number in this report was measured without it.
+
 ## Bonus: plotting script
 
 `tools/plot_results.py` reads `results/` and draws every chart in this report into `plots/`. It needs Python 3 and matplotlib. Run it again after `run.sh` to update the charts:
