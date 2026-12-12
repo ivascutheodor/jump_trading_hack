@@ -60,7 +60,7 @@ sudo bazel-bin/observer/observer [options] PID         # or watch any running pr
 
 ## What we did
 
-The required observer (TODO 1 to 6) is complete. On top of it, we added the following. The most important ones come first.
+The required observer (TODO 1 to 6) is complete. On top of it, we cover **18 of the 22 bonus items** in the assignment (15 fully and 3 in part) and added **5 ideas of our own**. One feature often covers several items of the list, so there are fewer titles than items. The most important ones come first.
 
 **Our own ideas,** not on the list of the assignment:
 
@@ -70,20 +70,26 @@ The required observer (TODO 1 to 6) is complete. On top of it, we added the foll
 | 2. [Live dashboard](#2-live-dashboard) | Shows the problem while it happens |
 | 3. [Percentiles](#3-percentiles) | `fsync` is the slow call, 250 times slower than `write` |
 | 4. [Cold start against warm start](#4-cold-start-against-warm-start) | A cold start costs 2 ms. Warming up removes it |
+| 5. [Sees programs other observers miss](#5-sees-programs-other-observers-miss) | Catches programs that run for only 5 ms, and works in WSL and containers |
 
 **Bonuses from the list** in the assignment:
 
-| | What we found |
-| --- | --- |
-| 5. [Message age](#5-message-age) | With TCP, prices can be more than 6 s old when they arrive |
-| 6. [Comparison with other tools](#6-comparison-with-strace-perf-and-bpftrace) | The same counts as `strace`, about 250 times cheaper |
-| 7. [Alerts and top N](#7-alerts-and-top-n-slowest-calls) | Tells if a slow call waited for the disk or for a CPU |
-| 8. [Running, blocked or waiting](#8-running-blocked-or-waiting-for-a-cpu) | `io-intensive` is blocked 95% of the time: the disk is the limit |
-| 9. [Reads and writes per file](#9-reads-and-writes-per-file-and-socket) | The same data with 62 times fewer calls |
-| 10. [Page faults and memory](#10-page-faults-and-memory) | Makes shared memory visible: 50,000 messages, 4 page faults |
-| 11. [Disk latency](#11-disk-latency) | Each `fsync` costs 3 disk writes and 2 flushes |
-| 12. [Cost of the observer](#12-cost-of-the-observer) | About 0.2us per system call |
-| 13. [Plotting script](#13-plotting-script) | Draws every chart |
+| | Items of the list that it covers | What we found |
+| --- | --- | --- |
+| 6. [Message age](#6-message-age) | message latency | With TCP, prices can be more than 6 s old when they arrive |
+| 7. [Comparison with other tools](#7-comparison-with-strace-perf-and-bpftrace) | comparison with `strace`, `perf trace` and `bpftrace` | The same counts as `strace`, about 250 times cheaper |
+| 8. [Alerts and top N](#8-alerts-and-top-n-slowest-calls) | ring buffer · latency alerts · top N slowest calls · extra CPU load | Tells if a slow call waited for the disk or for a CPU |
+| 9. [Running, blocked or waiting](#9-running-blocked-or-waiting-for-a-cpu) | CPU time and usage · context switches and migrations · waiting for a CPU · off-CPU time | `io-intensive` is blocked 95% of the time: the disk is the limit |
+| 10. [Reads and writes per file](#10-reads-and-writes-per-file-and-socket) | I/O per file, socket or pipe | The same data with 62 times fewer calls |
+| 11. [Page faults and memory](#11-page-faults-and-memory) | page faults · RSS memory | Makes shared memory visible: 50,000 messages, 4 page faults |
+| 12. [Disk latency](#12-disk-latency) | block I/O latency | Each `fsync` costs 3 disk writes and 2 flushes |
+| 13. [Cost of the observer](#13-cost-of-the-observer) | overhead of the observer | About 0.2us per system call |
+| 14. [Plotting script](#14-plotting-script) | plotting script | Draws every chart |
+| [Percentiles](#3-percentiles) and [options](#how-to-run-it), shown above | numbers per system call · command line options | |
+
+**Done in part:** command line options (`--duration`, but no interval or output file), new scenarios (extra CPU load, but no bursts or several consumers) and application metrics (message latency, but no queue depth).
+
+**Not done:** events when threads start and end, stack traces of slow calls, watching several processes at once, and log levels.
 
 ## The three questions
 
@@ -152,9 +158,16 @@ Trading firms start their programs before the market opens. We measured what the
 
 It helps only at the start. The messages after it did not arrive faster.
 
+### 5. Sees programs other observers miss
+
+Full sections: [`run.sh`](REPORT.md#changes-to-runsh), [PID namespaces](REPORT.md#design-notes)
+
+* **Very short programs.** `market-data` ends after about 5 ms, before an observer can attach. `run.sh` now starts the program paused, attaches the observer and then lets it run, so we see it from its first system call.
+* **WSL and containers.** There, a process has one number for you and another one for the kernel. The code we were given compared the two and never found the process. Our observer translates the number. Filtering by process number in `bpftrace` found nothing here.
+
 ## Bonuses from the list
 
-### 5. Message age
+### 6. Message age
 
 [Full section](REPORT.md#bonus-message-age-tick-to-consumer)
 
@@ -167,7 +180,7 @@ How old is a price when the consumer gets it? The producer already writes the ti
 
 `recv` itself takes about 2us in both cases. **The call is fast, but the data is old.** A bigger buffer does not deliver prices sooner.
 
-### 6. Comparison with strace, perf and bpftrace
+### 7. Comparison with strace, perf and bpftrace
 
 [Full section](REPORT.md#bonus-comparison-with-strace-perf-and-bpftrace)
 
@@ -177,7 +190,7 @@ How old is a price when the consumer gets it? The producer already writes the ti
 * `bpftrace` uses the same technology and is slightly cheaper. It needs a script, and ours showed only counts and times.
 * **Our weak point:** programs that we do not watch also get about 0.1us slower per call.
 
-### 7. Alerts and top N slowest calls
+### 8. Alerts and top N slowest calls
 
 [Full section](REPORT.md#bonus-latency-alerts-through-a-ring-buffer)
 
@@ -189,7 +202,7 @@ Prints every slow call at once, with the reason. This `write` took 7.9 ms, and f
 
 The kernel sends the alerts through a ring buffer, and none were lost in our runs. `--top N` also lists the slowest calls of each second.
 
-### 8. Running, blocked or waiting for a CPU
+### 9. Running, blocked or waiting for a CPU
 
 [Full section](REPORT.md#bonus-running-blocked-or-waiting-for-a-cpu)
 
@@ -200,7 +213,7 @@ Says where the time of a program goes. It also counts context switches and moves
 * `io-intensive` is blocked about 95% of the time, so a faster CPU would not help.
 * `cpu-intensive` with `shm` makes 43 system calls and looks idle, but uses a full CPU.
 
-### 9. Reads and writes per file and socket
+### 10. Reads and writes per file and socket
 
 [Full section](REPORT.md#bonus-reads-and-writes-per-file-socket-and-pipe)
 
@@ -212,7 +225,7 @@ Says where the time of a program goes. It also counts context switches and moves
 
 Over 99% of the read and write time still goes into the `fsync` of one file, `updates.log`.
 
-### 10. Page faults and memory
+### 11. Page faults and memory
 
 [Full section](REPORT.md#bonus-page-faults-and-memory-in-use)
 
@@ -222,13 +235,13 @@ Shared memory needs no system calls, so a normal observer sees nothing. But the 
 
 Each step is new data that the consumer reached. The cost is paid once per page, not once per message.
 
-### 11. Disk latency
+### 12. Disk latency
 
 [Full section](REPORT.md#bonus-disk-latency-block-io)
 
 Shows why `fsync` is slow. Each one costs about 3 disk writes (41us each) and 2 flushes (197us each). When an `fsync` takes 10 ms, a flush takes 10 ms too, so the cause is the disk and not our program.
 
-### 12. Cost of the observer
+### 13. Cost of the observer
 
 [Full section](REPORT.md#bonus-cost-of-the-observer)
 
@@ -241,7 +254,7 @@ Shows why `fsync` is slow. Each one costs about 3 disk writes (41us each) and 2 
 
 For `io-intensive` this is about 0.1% of one CPU.
 
-### 13. Plotting script
+### 14. Plotting script
 
 [Full section](REPORT.md#bonus-plotting-script)
 
