@@ -1,0 +1,2 @@
+{"timestamp":1797068352,"pid":23655,"syscall_count":151,"syscall_errors":2,"unmatched_exits":0,"start_failures":0,"syscall_duration_histogram":[140,7,3,0,1]}
+{"timestamp":1797068353,"pid":23655,"syscall_count":0,"syscall_errors":0,"unmatched_exits":0,"start_failures":0,"syscall_duration_histogram":[0,0,0,0,0]}
