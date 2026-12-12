@@ -9,6 +9,20 @@
 * These consumers run only 4 to 5% of the time. They are blocked for the rest, and almost never wait for a free CPU.
 * Messages wait in the socket while the consumer is busy with `fsync`: about 0.1 s with UNIX sockets, and more than 6 s with TCP by the end of a run.
 
+Besides the required metrics, we added:
+
+| Addition | What it found |
+| --- | --- |
+| [Spin instead of sleep](#headline-change-wait-for-messages-by-spinning-instead-of-sleeping) | Typical message latency of 0.17us instead of 13us. |
+| [Message age, from tick to consumer](#bonus-message-age-tick-to-consumer) | In `market-data`, half of the messages are already 20 to 229us old when they arrive, although `recv` itself takes about 1us. |
+| [Latency percentiles per system call](#bonus-latency-percentiles-per-system-call) | `fsync` is the slow call: about 0.7 ms (p50), 250 times slower than `write`. |
+| [Running, blocked or waiting for a CPU](#bonus-running-blocked-or-waiting-for-a-cpu) | `io-intensive` is limited by the disk, not by the CPU. We also found that the kernel's own counters hide most of the wait after a wake-up on an idle CPU. |
+| [Latency alerts through a ring buffer](#bonus-latency-alerts-through-a-ring-buffer) | One line for each slow call, with the reason. On a busy machine, a `write` took 7.9 ms, and 6.6 ms of it was waiting for a CPU. |
+| [Cost of the observer](#bonus-cost-of-the-observer) | About 0.19us per system call, roughly 300 times less than `strace`. |
+| [Live dashboard](#bonus-live-dashboard) | Shows all of this in a window while the programs run, except the alerts. |
+| [Plotting script](#bonus-plotting-script) | Draws every chart in this report from `results/`. |
+| [Changes to `run.sh`](#changes-to-runsh) | The observer now sees short programs from their first system call. |
+
 ## Headline change: wait for messages by spinning instead of sleeping
 
 A consumer with nothing to read has to wait. The usual way is to sleep until the producer wakes it. We added a second way, where it never leaves the CPU. A typical message then arrives in **0.17us instead of 13us, about 75 times faster**. The price is one whole CPU core.
