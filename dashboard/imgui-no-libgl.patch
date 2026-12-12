@@ -1,0 +1,12 @@
+The dashboard loads OpenGL at run time, so no OpenGL development package is needed.
+
+--- a/backends/BUILD.bazel
++++ b/backends/BUILD.bazel
+@@ -58,7 +58,6 @@
+             "/DEFAULTLIB:opengl32",
+         ],
+         "@bazel_tools//src/conditions:linux_x86_64": [
+-            "-lGL",
+             "-ldl",
+         ],
+         "//conditions:default": [],

@@ -153,3 +153,23 @@ void latency_print(const struct latency_reader *reader)
 	}
 	printf("]");
 }
+
+void latency_print_buckets(const struct latency_reader *reader)
+{
+	const char *separator = "";
+	__u32 syscall, bucket;
+
+	printf("[");
+	for (bucket = 0; bucket < LATENCY_BUCKETS; bucket++) {
+		__u64 count = 0;
+
+		for (syscall = 0; syscall < MAX_SYSCALLS; syscall++)
+			if (syscall != MESSAGE_AGE_KEY)
+				count += reader->interval[syscall].buckets[bucket];
+		if (count == 0)
+			continue;
+		printf("%s[%u,%llu]", separator, bucket, (unsigned long long)count);
+		separator = ",";
+	}
+	printf("]");
+}

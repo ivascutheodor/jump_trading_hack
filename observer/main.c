@@ -143,6 +143,8 @@ static void print_sample(pid_t pid, const struct syscall_stats *stats,
 			   (unsigned long long)stats->duration_hist[bucket]);
 	printf("],\"syscalls\":");
 	latency_print(latency);
+	printf(",\"duration_buckets\":");
+	latency_print_buckets(latency);
 	printf(",\"scheduler\":");
 	scheduler_print(scheduler);
 	printf("}\n");

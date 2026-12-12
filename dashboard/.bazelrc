@@ -1,0 +1,3 @@
+build -c opt
+# Hide compiler warnings from the libraries
+build --output_filter=^//
