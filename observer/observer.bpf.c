@@ -4,6 +4,7 @@
 
 #define NSEC_PER_USEC 1000ULL
 #define NSEC_PER_MSEC 1000000ULL
+#define NSEC_PER_SEC 1000000000ULL
 
 char LICENSE[] SEC("license") = "Dual BSD/GPL";
 
@@ -12,6 +13,13 @@ const volatile __u32 target_tgid;
 const volatile __u64 namespace_dev;
 const volatile __u64 namespace_ino;
 
+/*
+ * Size of the messages the target receives and where the producer put its
+ * timestamp in them; set before load. Message age is off when the size is 0.
+ */
+const volatile __u32 message_size;
+const volatile __u32 timestamp_offset;
+
 /* Syscall entry time per thread */
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
@@ -19,6 +27,14 @@ struct {
 	__type(key, __u64);   /* pid_tgid */
 	__type(value, __u64); /* entry time, ns */
 } syscall_start SEC(".maps");
+
+/* Buffer of the recvfrom() that starts a new message, per thread */
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 16384);
+	__type(key, __u64);   /* pid_tgid */
+	__type(value, __u64); /* user-space address of the buffer */
+} recv_buffer SEC(".maps");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
@@ -193,6 +209,78 @@ int on_sys_exit(struct trace_event_raw_sys_exit *ctx)
 	record_latency(ctx->id, duration_ns);
 	if (ctx->ret < 0)
 		cpu_stats->errors++;
+	return 0;
+}
+
+/*
+ * Message age: the producer stamps each message with CLOCK_MONOTONIC right
+ * before sending it, and bpf_ktime_get_ns() reads the same clock. The consumer
+ * receives with recv(), which is the recvfrom() system call.
+ *
+ * The syscalls/ tracepoints keep the arguments and the return value at the
+ * same offsets as raw_syscalls/, so they use the same context structs.
+ */
+SEC("tracepoint/syscalls/sys_enter_recvfrom")
+int on_recv_enter(struct trace_event_raw_sys_enter *ctx)
+{
+	__u64 thread_id, buffer;
+
+	if (!message_size || !is_target())
+		return 0;
+
+	/* recv_all() asks for a whole message only when it starts a new one. */
+	if (ctx->args[2] != message_size)
+		return 0;
+
+	thread_id = bpf_get_current_pid_tgid();
+	buffer = ctx->args[1];
+	bpf_map_update_elem(&recv_buffer, &thread_id, &buffer, BPF_ANY);
+	return 0;
+}
+
+SEC("tracepoint/syscalls/sys_exit_recvfrom")
+int on_recv_exit(struct trace_event_raw_sys_exit *ctx)
+{
+	struct syscall_stats *cpu_stats;
+	struct __kernel_timespec sent;
+	__u64 thread_id, now, buffer, sent_ns;
+	__u64 *saved_buffer;
+
+	if (!message_size || !is_target())
+		return 0;
+
+	now = bpf_ktime_get_ns();
+	thread_id = bpf_get_current_pid_tgid();
+	saved_buffer = bpf_map_lookup_elem(&recv_buffer, &thread_id);
+	if (!saved_buffer)
+		return 0; /* this call did not start a message */
+	buffer = *saved_buffer;
+	bpf_map_delete_elem(&recv_buffer, &thread_id);
+
+	if (ctx->ret <= 0)
+		return 0; /* end of stream or error: no message arrived */
+
+	cpu_stats = this_cpu_stats();
+	if (!cpu_stats)
+		return 0;
+
+	/* Only part of the message arrived; recv_all() reads the rest later. */
+	if (ctx->ret != message_size)
+		goto skip;
+
+	if (bpf_probe_read_user(&sent, sizeof(sent),
+				(void *)(buffer + timestamp_offset)))
+		goto skip;
+
+	sent_ns = sent.tv_sec * NSEC_PER_SEC + sent.tv_nsec;
+	if (sent_ns > now)
+		goto skip; /* not a CLOCK_MONOTONIC time: wrong layout */
+
+	record_latency(MESSAGE_AGE_KEY, now - sent_ns);
+	return 0;
+
+skip:
+	cpu_stats->skipped_messages++;
 	return 0;
 }
 

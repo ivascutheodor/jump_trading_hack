@@ -14,6 +14,8 @@ struct syscall_stats {
 	__u64 unmatched_exits;
 	/* Entry timestamps that could not be stored. */
 	__u64 start_failures;
+	/* Messages received whose age could not be measured. */
+	__u64 skipped_messages;
 };
 
 /*
@@ -28,5 +30,11 @@ struct syscall_stats {
 struct syscall_latency {
 	__u64 buckets[LATENCY_BUCKETS];
 };
+
+/*
+ * The age of received market data messages is kept in the same map, under a
+ * key that no system call uses (the last one on x86-64 is 471).
+ */
+#define MESSAGE_AGE_KEY (MAX_SYSCALLS - 1)
 
 #endif /* OBSERVER_H */

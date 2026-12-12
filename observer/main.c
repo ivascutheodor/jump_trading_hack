@@ -16,6 +16,25 @@
 
 #define SAMPLE_INTERVAL_SEC 1
 
+/*
+ * Where the producer of a socket workload puts its timestamp in each message,
+ * from PacketData in <workload>/{unix,net}-sock/include/utils.h.
+ */
+struct message_layout {
+	const char *name;
+	__u32 size;
+	__u32 timestamp_offset;
+};
+
+static const struct message_layout message_layouts[] = {
+	/* timespec (16), price (4), symbol[7], padded to a multiple of 8 */
+	{"unix", 32, 0},
+	/* packed: symbol[7], price (4), then timespec (16) */
+	{"net", 27, 11},
+};
+
+#define NUM_LAYOUTS (sizeof(message_layouts) / sizeof(message_layouts[0]))
+
 static volatile sig_atomic_t stopping;
 
 static void on_signal(int sign)
@@ -38,6 +57,38 @@ static int parse_pid(const char *str, pid_t *pid)
 	return 0;
 }
 
+static const struct message_layout *find_layout(const char *name)
+{
+	size_t i;
+
+	for (i = 0; i < NUM_LAYOUTS; i++) {
+		if (!strcmp(message_layouts[i].name, name))
+			return &message_layouts[i];
+	}
+	return NULL;
+}
+
+/*
+ * Create the message age histogram before the target runs. Creating it from
+ * BPF needs an atomic per-CPU allocation, which can fail for a while; one test
+ * run lost half of its messages that way.
+ */
+static int create_message_age(const struct bpf_map *latency_map, int num_cpus)
+{
+	struct syscall_latency *zeros;
+	__u32 key = MESSAGE_AGE_KEY;
+	int err;
+
+	zeros = calloc(num_cpus, sizeof(*zeros));
+	if (!zeros)
+		return -ENOMEM;
+
+	err = bpf_map__update_elem(latency_map, &key, sizeof(key), zeros,
+				   num_cpus * sizeof(*zeros), BPF_NOEXIST);
+	free(zeros);
+	return err;
+}
+
 static void stats_add(struct syscall_stats *total,
 			  const struct syscall_stats *cpu_stats)
 {
@@ -49,6 +100,7 @@ static void stats_add(struct syscall_stats *total,
 	total->errors += cpu_stats->errors;
 	total->unmatched_exits += cpu_stats->unmatched_exits;
 	total->start_failures += cpu_stats->start_failures;
+	total->skipped_messages += cpu_stats->skipped_messages;
 }
 
 static void stats_sub(struct syscall_stats *stats,
@@ -62,6 +114,7 @@ static void stats_sub(struct syscall_stats *stats,
 	stats->errors -= previous->errors;
 	stats->unmatched_exits -= previous->unmatched_exits;
 	stats->start_failures -= previous->start_failures;
+	stats->skipped_messages -= previous->skipped_messages;
 }
 
 static int read_totals(const struct bpf_map *stats_map,
@@ -101,6 +154,8 @@ static void print_sample(pid_t pid, const struct syscall_stats *stats,
 		   (unsigned long long)stats->unmatched_exits);
 	printf(",\"start_failures\":%llu",
 		   (unsigned long long)stats->start_failures);
+	printf(",\"skipped_messages\":%llu",
+		   (unsigned long long)stats->skipped_messages);
 	printf(",\"syscall_duration_histogram\":[");
 	for (bucket = 0; bucket < SYSCALL_HIST_BUCKETS; bucket++)
 		printf("%s%llu", bucket ? "," : "",
@@ -114,6 +169,7 @@ static void print_sample(pid_t pid, const struct syscall_stats *stats,
 int main(int argc, char **argv)
 {
 	struct syscall_stats previous = {0}, current, delta;
+	const struct message_layout *layout = NULL;
 	struct syscall_stats *per_cpu_stats = NULL;
 	struct latency_reader latency = {0};
 	struct observer_bpf *skel = NULL;
@@ -123,8 +179,12 @@ int main(int argc, char **argv)
 	pid_t pid;
 	int err;
 
-	if (argc != 2 || parse_pid(argv[1], &pid)) {
-		fprintf(stderr, "Usage: %s PID\n", argv[0]);
+	/* The optional layout turns on the message age, for socket workloads. */
+	if (argc == 3)
+		layout = find_layout(argv[2]);
+	if (argc < 2 || argc > 3 || parse_pid(argv[1], &pid) ||
+	    (argc == 3 && !layout)) {
+		fprintf(stderr, "Usage: %s PID [unix|net]\n", argv[0]);
 		return 1;
 	}
 
@@ -155,6 +215,10 @@ int main(int argc, char **argv)
 	skel->rodata->target_tgid = pid;
 	skel->rodata->namespace_dev = pid_namespace.st_dev;
 	skel->rodata->namespace_ino = pid_namespace.st_ino;
+	if (layout) {
+		skel->rodata->message_size = layout->size;
+		skel->rodata->timestamp_offset = layout->timestamp_offset;
+	}
 
 	err = observer_bpf__load(skel);
 	if (!err)
@@ -163,6 +227,15 @@ int main(int argc, char **argv)
 		fprintf(stderr, "Failed to load/attach BPF programs: %s\n",
 			strerror(-err));
 		goto out;
+	}
+
+	if (layout) {
+		err = create_message_age(skel->maps.syscall_latency, num_cpus);
+		if (err) {
+			fprintf(stderr, "Failed to create message_age: %s\n",
+				strerror(-err));
+			goto out;
+		}
 	}
 
 	err = latency_init(&latency, skel->maps.syscall_latency, num_cpus);

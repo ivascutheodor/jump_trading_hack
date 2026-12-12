@@ -98,7 +98,9 @@ static double percentile_us(const struct syscall_latency *latency, __u64 count,
 
 static void print_name(__u32 syscall)
 {
-	if (syscall < NUM_NAMES && syscall_names[syscall])
+	if (syscall == MESSAGE_AGE_KEY)
+		printf("{\"name\":\"message_age\"");
+	else if (syscall < NUM_NAMES && syscall_names[syscall])
 		printf("{\"name\":\"%s\"", syscall_names[syscall]);
 	else
 		printf("{\"name\":\"syscall_%u\"", syscall);

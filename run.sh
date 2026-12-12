@@ -42,6 +42,15 @@ consumer | producer) ;;
 *) usage ;;
 esac
 
+# Socket consumers receive timestamped messages, so also measure their age.
+# cpu-intensive messages carry no timestamp.
+layout=
+if [ "$role" = consumer ] && [ "$workload" != cpu-intensive ]; then
+	case $ipc in
+	unix | net) layout=$ipc ;;
+	esac
+fi
+
 sudo=sudo
 [ "$(id -u)" -eq 0 ] && sudo=
 # Ask for the password now: the observer runs in the background.
@@ -63,7 +72,7 @@ cleanup() {
 	kill -CONT "${pids[@]}" 2>/dev/null || true
 	# The observer runs as root, so stop it directly instead of its sudo.
 	[ -z "$target" ] ||
-		$sudo pkill -f "^$bin/observer/observer $target\$" || true
+		$sudo pkill -f "^$bin/observer/observer $target( |\$)" || true
 	wait 2>/dev/null || true
 	rm -f "$log"
 }
@@ -83,7 +92,7 @@ start() {
 	bash -c 'kill -STOP $$; exec "$0"' "$program" >/dev/null &
 	target=$!
 	pids+=("$target")
-	$sudo "$bin/observer/observer" "$target" >"$out" 2>"$log" &
+	$sudo "$bin/observer/observer" "$target" $layout >"$out" 2>"$log" &
 	observer=$!
 
 	until grep -q "^Watching PID" "$log"; do
