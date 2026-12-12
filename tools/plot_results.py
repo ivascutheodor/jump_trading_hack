@@ -113,7 +113,7 @@ def own_p50_per_second(samples, latencies_ns):
 
 def short_number(count):
     """Keep the labels of neighbouring bars apart: 18,499 becomes 18.5k."""
-    return f"{count / 1000:.3g}k" if count >= 1000 else str(count)
+    return f"{round(count / 1000, 1):g}k" if count >= 1000 else str(count)
 
 
 def format_time(microseconds):
