@@ -12,14 +12,11 @@
 #include <bpf/bpf_tracing.h>
 #include "latency.bpf.h"
 #include "scheduler_stats.h"
+#include "target.bpf.h"
 
 #define PF_EXITING 0x00000004
 
 char LICENSE[] SEC("license") = "Dual BSD/GPL";
-
-/* Target PID and the PID namespace it belongs to; set before load. */
-const volatile __u32 target_tgid;
-const volatile __u32 namespace_ino;
 
 /*
  * State of each live thread. The key is the address of its task_struct: unlike
@@ -46,18 +43,6 @@ struct {
 	__type(key, __u32);
 	__type(value, struct syscall_latency);
 } run_delay SEC(".maps");
-
-/* Compare the PID as seen from the task's own PID namespace (WSL, containers). */
-static __always_inline bool is_target(struct task_struct *task)
-{
-	struct pid *process = BPF_CORE_READ(task, signal, pids[PIDTYPE_TGID]);
-	__u32 level = BPF_CORE_READ(process, level);
-
-	if ((__u32)BPF_CORE_READ(process, numbers[level].nr) != target_tgid)
-		return false;
-	return BPF_CORE_READ(process, numbers[level].ns, ns.inum) ==
-	       namespace_ino;
-}
 
 static __always_inline struct scheduler_stats *this_cpu_stats(void)
 {

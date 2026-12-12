@@ -14,6 +14,7 @@
 
 #include "alerts.h"
 #include "latency.h"
+#include "memory.h"
 #include "observer.h"
 #include "observer.skel.h"
 #include "scheduler.h"
@@ -139,7 +140,8 @@ static int read_totals(const struct bpf_map *stats_map,
 
 static void print_sample(pid_t pid, const struct syscall_stats *stats,
 			 const struct latency_reader *latency,
-			 const struct scheduler_reader *scheduler)
+			 const struct scheduler_reader *scheduler,
+			 const struct memory_reader *memory)
 {
 	unsigned long long calls = 0;
 	int bucket;
@@ -168,6 +170,10 @@ static void print_sample(pid_t pid, const struct syscall_stats *stats,
 	latency_print_buckets(latency);
 	printf(",\"scheduler\":");
 	scheduler_print(scheduler);
+	if (memory) {
+		printf(",\"memory\":");
+		memory_print(memory);
+	}
 	printf("}\n");
 	fflush(stdout);
 }
@@ -179,6 +185,7 @@ int main(int argc, char **argv)
 	struct syscall_stats *per_cpu_stats = NULL;
 	struct latency_reader latency = {0};
 	struct scheduler_reader *scheduler = NULL;
+	struct memory_reader *memory = NULL;
 	struct observer_bpf *skel = NULL;
 	struct alerts alerts = {0};
 	struct timespec next_sample;
@@ -276,6 +283,12 @@ int main(int argc, char **argv)
 		goto out;
 	}
 
+	/* Uses newer kernel features than the rest, so it is optional. */
+	err = memory_start(&memory, pid, &pid_namespace, num_cpus);
+	if (err)
+		fprintf(stderr, "Page faults and memory are not available: %s\n",
+			strerror(-err));
+
 	err = alerts_start(&alerts, skel->maps.alerts);
 	if (err) {
 		fprintf(stderr, "Failed to open the alert ring buffer: %s\n",
@@ -311,6 +324,8 @@ int main(int argc, char **argv)
 			err = latency_sample(&latency);
 		if (!err)
 			err = scheduler_sample(scheduler);
+		if (!err && memory)
+			err = memory_sample(memory);
 		if (err) {
 			fprintf(stderr, "Failed to read stats: %s\n",
 				strerror(-err));
@@ -319,7 +334,7 @@ int main(int argc, char **argv)
 		delta = current;
 		stats_sub(&delta, &previous);
 		previous = current;
-		print_sample(pid, &delta, &latency, scheduler);
+		print_sample(pid, &delta, &latency, scheduler, memory);
 
 		if (target_gone) {
 			fprintf(stderr, "PID %ld has exited.\n", pid);
@@ -332,6 +347,7 @@ int main(int argc, char **argv)
 
 out:
 	alerts_stop(&alerts);
+	memory_stop(memory);
 	scheduler_stop(scheduler);
 	latency_destroy(&latency);
 	observer_bpf__destroy(skel);
