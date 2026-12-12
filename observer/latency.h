@@ -31,4 +31,7 @@ void latency_print_buckets(const struct latency_reader *reader);
 /* Print one histogram as JSON fields: count, p50_us, p90_us, p99_us, max_us. */
 void latency_print_percentiles(const struct syscall_latency *latency);
 
+/* Name of a system call of this architecture, or NULL if it has none. */
+const char *syscall_name(__u32 syscall);
+
 #endif /* LATENCY_H */

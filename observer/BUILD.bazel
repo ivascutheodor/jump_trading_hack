@@ -84,6 +84,8 @@ cc_library(
 cc_binary(
     name = "observer",
     srcs = [
+        "alerts.c",
+        "alerts.h",
         "latency.c",
         "latency.h",
         "main.c",

@@ -16,6 +16,27 @@ struct syscall_stats {
 	__u64 start_failures;
 	/* Messages received whose age could not be measured. */
 	__u64 skipped_messages;
+	/* Alerts lost because the ring buffer was full. */
+	__u64 dropped_alerts;
+};
+
+/* Where a thread was when it entered a system call. */
+struct syscall_entry {
+	__u64 start_ns;
+	/* Scheduler counters of the thread, read only when alerts are on. */
+	__u64 run_delay_ns; /* total time spent waiting for a CPU */
+	__u64 sleeps;       /* times it went to sleep by itself */
+};
+
+/* One system call slower than the threshold, sent through the ring buffer. */
+struct alert {
+	__u64 time_ns; /* when it returned, CLOCK_MONOTONIC */
+	__u64 duration_ns;
+	__u64 runnable_ns; /* part of the call spent waiting for a CPU */
+	__u64 sleeps;      /* times the thread went to sleep during the call */
+	__s64 ret;
+	__u32 tid; /* as seen from the observer's PID namespace */
+	__u32 syscall;
 };
 
 /*

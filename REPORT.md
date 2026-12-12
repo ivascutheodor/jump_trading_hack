@@ -297,6 +297,51 @@ The observer knows only the histogram bucket of each age, so the chart shows the
 
 In all 6 runs, both maximums fall in the same histogram bucket. The observer prints the top of the bucket, so it can be up to 25% higher. In each TCP run, 2 messages arrived in two pieces and were skipped.
 
+## Bonus: latency alerts through a ring buffer
+
+**What it does.** With `--alert-us N`, the observer prints one JSON line for every system call that takes longer than N microseconds, as soon as the call returns. The line says which call it was, which thread made it, how long it took and where the time went: how long the thread waited for a CPU (`runnable_us`) and how many times it went to sleep (`sleeps`). The `timestamp` is wall-clock time, like in the summary line, but with microseconds.
+
+```json
+{"alert":"slow_syscall","timestamp":1797078522.110829,"tid":69152,"syscall":"fsync","duration_us":1352.0,"runnable_us":0.0,"sleeps":2,"ret":0}
+```
+
+Without the option nothing changes: no alerts, and the summary line only gains a `dropped_alerts` counter. The files in `results/` were recorded without it.
+
+**How it works.**
+
+* **Threshold.** `main.c` sets the read-only global `alert_threshold_ns` before loading the program, like the target PID. The verifier sees it as a constant, so when it is 0 the alert code is removed.
+* **Kernel side.** When a call returns and took longer than the threshold, the program reserves room for one 48-byte `struct alert` in a `BPF_MAP_TYPE_RINGBUF` map of 256 KB (`bpf_ringbuf_reserve()`), fills it in and hands it to user space (`bpf_ringbuf_submit()`). If user space has fallen behind and the buffer is full, the reserve fails and the alert is counted in `dropped_alerts`.
+* **Where the time went.** The kernel keeps two counters for each thread in its `task_struct`: the total time it waited for a CPU (`sched_info.run_delay`) and how many times it went to sleep by itself (`nvcsw`). The observer reads both when the call starts and when it returns. The difference belongs to this call. It reads them only when alerts are on.
+* **User side.** The main loop used to `sleep()` for 1 second between samples. Now it waits in `ring_buffer__poll()` until the next sample is due. The wait ends early for each alert, which is printed at once. The summary line still comes once per second.
+* **Dashboard.** It only reads lines with `syscall_duration_histogram`, so it skips the alerts.
+
+**Check.** A call of 1 ms or more lands in the last two buckets of `syscall_duration_histogram`. With a 1 ms threshold, every run below has exactly as many alerts as calls in those buckets, and no alert was dropped. The files are in `results/alerts/`.
+
+| Consumer | Threshold | Calls | Alerts | Calls of 1 ms or more | Dropped |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `io-intensive` `unix` | 1 ms | 30,110 | 248 | 248 | 0 |
+| `io-intensive` `net` | 1 ms | 30,112 | 203 | 203 | 0 |
+| `io-intensive` `unix`, busy CPUs | 1 ms | 30,110 | 4,535 | 4,535 | 0 |
+| `market-data` `net` | 100us | 142 | 3 | - | 0 |
+
+### What the alerts show
+
+**`io-intensive`, idle machine.** Of the 248 alerts with UNIX sockets, 247 are `fsync` and one is the `execve` that starts the program. The slow `fsync` calls took 1,221us in the median and 9.9 ms at most. Each one slept 2 or 3 times, and together they waited for a CPU for 0.19 ms out of 360 ms. So `fsync` is slow because it waits for the disk, not for a CPU. TCP looks the same (202 slow `fsync`, median 1,267us).
+
+**`io-intensive`, busy machine.** We ran the same consumer next to two busy loops per CPU.
+
+* The run took 24 s instead of 8, and the calls over 1 ms went from 248 to 4,535.
+* The median slow `fsync` went from 1.2 ms to 3.9 ms, and the slowest took 132 ms. 4,056 of the 4,521 slow `fsync` calls waited for a CPU at some point, but only for 1.7 s of their 17.8 s in total. Most of the extra time is still spent asleep. Our guess is that the kernel threads that write to the disk also wait for a CPU, but we did not check this.
+* 13 `write` calls also became slow. They never slept, and 12.0 ms of their 27.6 ms was spent waiting for a CPU. This is the case the alerts are made for: a `write` that took 14us in the median of this run took 7.9 ms, and the alert shows that 6.6 ms of it was waiting for a CPU.
+
+```json
+{"alert":"slow_syscall","timestamp":1797078590.512185,"tid":69600,"syscall":"write","duration_us":7901.9,"runnable_us":6565.2,"sleeps":0,"ret":52}
+```
+
+**`market-data` `net`, 100us.** There are 3 alerts: `execve` (1.9 ms), `connect` (111us) and the first `recvfrom` (301us). That `recvfrom` slept once and returned 27 bytes, one message: the consumer was waiting for the producer's first price. No later `recvfrom` took 100us.
+
+**Cost.** In the `getppid()` loop of the next section (median of 5 rounds), a call took 239.6 ns with the observer and 253.6 ns with `--alert-us 1000`. Reading the two counters at every call start costs about 14 ns. Sending an alert costs more, but only slow calls send one.
+
 ## Bonus: cost of the observer
 
 We timed a loop of `getppid()`, one of the cheapest system calls, so the added cost is easy to see. Each value is the median of 3 rounds. The loop made 3,000,000 calls per round, or 100,000 under `strace`.
@@ -380,6 +425,7 @@ python3 tools/plot_results.py
 ## Design notes
 
 * **PID namespaces.** Inside WSL or a container, the kernel's global PID is different from the one the user sees, and the original comparison never matched. The observer uses `bpf_get_ns_current_pid_tgid()` to compare the PID as seen from its own namespace.
+* **Stopping.** The observer stops by itself once the process is gone. Each second, before it reads the maps, it checks the PID with `kill(pid, 0)`, which sends no signal. If the process has exited, it prints the last alerts and the last interval, then exits with status 0. `--duration N` stops it after N seconds, and Ctrl-C still works.
 * **Per-CPU counters.** Each CPU updates its own copy without locks, and `main.c` adds them up once per second.
 * **Unmatched exits.** These are calls that were already running when the observer attached, or new threads returning from a `clone()` they never entered. We confirmed the second case with 2 and 8 threads.
 * **Cleanup.** `exit()` never returns, so its start time is deleted when the thread ends. Otherwise the map would slowly fill up.
@@ -389,7 +435,8 @@ python3 tools/plot_results.py
 ## Limits
 
 * Each combination ran once, so small timing differences are not meaningful.
-* A call's duration includes time spent sleeping or waiting for a CPU. The `scheduler` field separates them for the whole process, but not for each call.
+* A call's duration includes time spent sleeping or waiting for a CPU. The `scheduler` field separates them for the whole process. The alerts separate them for each call, but only for calls over the threshold.
+* An alert's `runnable_us` does not include time the host takes from the virtual machine. One `write` in the busy run took 1.7 ms without sleeping or waiting for a CPU, and we cannot tell why.
 * We ran inside a virtual machine. If the host takes the CPU away from it, the observer still counts that time as running.
 * If a thread was already running when the observer attached, its time is counted from its next context switch. `run.sh` avoids this by starting the process paused.
 * Percentiles are rounded up to the end of their bucket, so they can be up to 25% too high.

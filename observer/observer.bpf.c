@@ -1,4 +1,5 @@
 #include "vmlinux.h"
+#include <bpf/bpf_core_read.h>
 #include <bpf/bpf_helpers.h>
 #include "latency.bpf.h"
 #include "observer.h"
@@ -21,13 +22,22 @@ const volatile __u64 namespace_ino;
 const volatile __u32 message_size;
 const volatile __u32 timestamp_offset;
 
-/* Syscall entry time per thread */
+/* System calls that take longer are sent to user space; 0 turns alerts off. */
+const volatile __u64 alert_threshold_ns;
+
+/* Syscall entry state per thread */
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
 	__uint(max_entries, 16384);
-	__type(key, __u64);   /* pid_tgid */
-	__type(value, __u64); /* entry time, ns */
+	__type(key, __u64); /* pid_tgid */
+	__type(value, struct syscall_entry);
 } syscall_start SEC(".maps");
+
+/* Slow system calls, one struct alert each, read by user space as they come */
+struct {
+	__uint(type, BPF_MAP_TYPE_RINGBUF);
+	__uint(max_entries, 256 * 1024); /* bytes */
+} alerts SEC(".maps");
 
 /* Buffer of the recvfrom() that starts a new message, per thread */
 struct {
@@ -117,18 +127,64 @@ static __always_inline void record_latency(__u32 syscall, __u64 duration_ns)
 		latency->buckets[bucket]++;
 }
 
+/*
+ * The kernel counts, for each thread, the time it waited for a CPU and how
+ * often it went to sleep. The change during a call says where the time went.
+ */
+static __always_inline void read_scheduler_counters(struct syscall_entry *entry)
+{
+	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
+
+	entry->run_delay_ns = BPF_CORE_READ(task, sched_info.run_delay);
+	entry->sleeps = BPF_CORE_READ(task, nvcsw);
+}
+
+/* Returns false if the ring buffer is full: user space has fallen behind. */
+static __always_inline bool send_alert(struct trace_event_raw_sys_exit *ctx,
+				       const struct syscall_entry *start,
+				       __u64 now)
+{
+	struct bpf_pidns_info ids = {};
+	struct syscall_entry end;
+	struct alert *alert;
+
+	/* Take space for one alert in the ring buffer. */
+	alert = bpf_ringbuf_reserve(&alerts, sizeof(*alert), 0);
+	if (!alert)
+		return false;
+
+	read_scheduler_counters(&end);
+	bpf_get_ns_current_pid_tgid(namespace_dev, namespace_ino, &ids,
+				    sizeof(ids));
+
+	alert->time_ns = now;
+	alert->duration_ns = now - start->start_ns;
+	alert->runnable_ns = end.run_delay_ns - start->run_delay_ns;
+	alert->sleeps = end.sleeps - start->sleeps;
+	alert->ret = ctx->ret;
+	alert->tid = ids.pid;
+	alert->syscall = ctx->id;
+
+	/* Hand it to user space; this wakes the observer if it is waiting. */
+	bpf_ringbuf_submit(alert, 0);
+	return true;
+}
+
 SEC("tracepoint/raw_syscalls/sys_enter")
 int on_sys_enter(void *ctx)
 {
+	struct syscall_entry entry = {};
 	struct syscall_stats *cpu_stats;
-	__u64 thread_id, now;
+	__u64 thread_id;
 
 	if (!is_target())
 		return 0;
 
 	thread_id = bpf_get_current_pid_tgid();
-	now = bpf_ktime_get_ns();
-	if (bpf_map_update_elem(&syscall_start, &thread_id, &now, BPF_ANY)) {
+	if (alert_threshold_ns)
+		read_scheduler_counters(&entry);
+	entry.start_ns = bpf_ktime_get_ns();
+	if (bpf_map_update_elem(&syscall_start, &thread_id, &entry, BPF_ANY)) {
 		cpu_stats = this_cpu_stats();
 		if (cpu_stats)
 			cpu_stats->start_failures++;
@@ -140,8 +196,8 @@ SEC("tracepoint/raw_syscalls/sys_exit")
 int on_sys_exit(struct trace_event_raw_sys_exit *ctx)
 {
 	struct syscall_stats *cpu_stats;
-	__u64 thread_id, duration_ns;
-	__u64 *start_time;
+	struct syscall_entry *start;
+	__u64 thread_id, now, duration_ns;
 
 	if (!is_target())
 		return 0;
@@ -150,9 +206,10 @@ int on_sys_exit(struct trace_event_raw_sys_exit *ctx)
 	if (!cpu_stats)
 		return 0;
 
+	now = bpf_ktime_get_ns();
 	thread_id = bpf_get_current_pid_tgid();
-	start_time = bpf_map_lookup_elem(&syscall_start, &thread_id);
-	if (!start_time) {
+	start = bpf_map_lookup_elem(&syscall_start, &thread_id);
+	if (!start) {
 		/*
 		 * The call was already running when the observer attached, or
 		 * this is a new thread returning from a clone() it never entered.
@@ -161,7 +218,11 @@ int on_sys_exit(struct trace_event_raw_sys_exit *ctx)
 		return 0;
 	}
 
-	duration_ns = bpf_ktime_get_ns() - *start_time;
+	duration_ns = now - start->start_ns;
+	if (alert_threshold_ns && duration_ns > alert_threshold_ns) {
+		if (!send_alert(ctx, start, now))
+			cpu_stats->dropped_alerts++;
+	}
 	bpf_map_delete_elem(&syscall_start, &thread_id);
 
 	cpu_stats->duration_hist[duration_bucket(duration_ns)]++;

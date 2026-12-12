@@ -121,12 +121,21 @@ void latency_print_percentiles(const struct syscall_latency *latency)
 	printf(",\"max_us\":%.1f", percentile_us(latency, count, 100));
 }
 
+const char *syscall_name(__u32 syscall)
+{
+	if (syscall < NUM_NAMES)
+		return syscall_names[syscall];
+	return NULL;
+}
+
 static void print_name(__u32 syscall)
 {
+	const char *name = syscall_name(syscall);
+
 	if (syscall == MESSAGE_AGE_KEY)
 		printf("{\"name\":\"message_age\"");
-	else if (syscall < NUM_NAMES && syscall_names[syscall])
-		printf("{\"name\":\"%s\"", syscall_names[syscall]);
+	else if (name)
+		printf("{\"name\":\"%s\"", name);
 	else
 		printf("{\"name\":\"syscall_%u\"", syscall);
 }
