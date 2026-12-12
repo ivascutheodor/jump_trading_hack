@@ -16,6 +16,7 @@ from matplotlib.ticker import FuncFormatter, NullLocator
 
 ROOT = Path(__file__).resolve().parent.parent
 RESULTS = ROOT / "results"
+AGE_RESULTS = RESULTS / "message-age"  # extra run.sh runs for message age
 PLOTS = ROOT / "plots"
 
 VARIANTS = {
@@ -36,6 +37,7 @@ MAIN_CALLS = {
 }
 
 ROLE_COLORS = {"consumer": "#257de0", "producer": "#f47230"}
+IPC_COLORS = {"unix": "#257de0", "net": "#f47230"}
 PERCENTILE_COLORS = {"p50": "#00b894", "p99": "#6a4ce2"}
 TEXT, MUTED, GRID = "#191919", "#666666", "#e4e4e4"
 
@@ -70,6 +72,35 @@ def median_percentile(samples, call, field):
     """Return the median of a per-second percentile of one system call."""
     return median(entry[field] for sample in samples
                   for entry in sample["syscalls"] if entry["name"] == call)
+
+
+def message_ages(samples):
+    """Return the message_age entry of every second that received messages."""
+    return [entry for sample in samples for entry in sample["syscalls"]
+            if entry["name"] == "message_age"]
+
+
+def load_age_runs(workload, ipc):
+    """Return the samples of every extra message age run, in run order."""
+    paths = sorted(AGE_RESULTS.glob(f"{workload}-{ipc}-*.json"),
+                   key=lambda path: int(path.stem.rsplit("-", 1)[1]))
+    return [[json.loads(line) for line in path.read_text().splitlines()]
+            for path in paths]
+
+
+def own_p50_per_second(samples, latencies_ns):
+    """Median of the latencies the consumer logged itself, for each second.
+
+    The consumer logs its messages in order, so the observer's count for each
+    second says which lines of the log belong to that second.
+    """
+    medians = []
+    start = 0
+    for age in message_ages(samples):
+        second = sorted(latencies_ns[start:start + age["count"]])
+        medians.append(second[len(second) // 2] / 1e6)
+        start += age["count"]
+    return medians
 
 
 def short_number(count):
@@ -166,10 +197,68 @@ def plot_percentiles():
     save(figure, "percentiles-io-intensive.png")
 
 
+def plot_age_market_data():
+    """p50 and maximum message age of every market-data run."""
+    figure, axis = plt.subplots(figsize=(9, 4.2), layout="constrained")
+    for side, ipc in zip((-1, 1), IPC_COLORS):
+        for run, samples in enumerate(load_age_runs("market-data", ipc), 1):
+            age = message_ages(samples)[0]  # 100 messages fit in one second
+            x = run + side * 0.17
+            axis.plot([x, x], [age["p50_us"], age["max_us"]], linewidth=2,
+                      color=IPC_COLORS[ipc], alpha=0.45, zorder=1)
+            axis.scatter(x, age["p50_us"], s=45, color=IPC_COLORS[ipc],
+                         label=ipc if run == 1 else None, zorder=2)
+
+    axis.set_xticks(range(1, 11))
+    axis.set_xlabel("run")
+    axis.set_ylim(0, None)
+    axis.set_ylabel("age in microseconds")
+    axis.tick_params(length=0)
+    axis.grid(axis="y")
+    figure.suptitle("market-data: age of the messages when the consumer "
+                    "receives them\n(dot: p50, line: up to the maximum)",
+                    fontsize=12)
+    figure.legend(ncols=2, frameon=False, loc="outside lower center")
+    save(figure, "message-age-market-data.png")
+
+
+def plot_age_io():
+    """Per-second p50 of the message age in io-intensive, against the time
+    the consumer measured itself."""
+    figure, panels = plt.subplots(1, 2, figsize=(10, 4.2),
+                                  layout="constrained")
+    for panel, ipc in zip(panels, IPC_COLORS):
+        runs = load_age_runs("io-intensive", ipc)
+        for run, samples in enumerate(runs, 1):
+            latency_file = (AGE_RESULTS /
+                            f"io-intensive-{ipc}-{run}-consumer-latency-ns.txt")
+            latencies = [int(value) for value in latency_file.read_text().split()]
+            observer = [age["p50_us"] / 1000 for age in message_ages(samples)]
+            own = own_p50_per_second(samples, latencies)
+            seconds = range(1, len(observer) + 1)
+            panel.plot(seconds, observer, marker="o", color=IPC_COLORS[ipc],
+                       label="observer" if run == 1 else None)
+            panel.scatter(seconds, own, s=60, facecolors="none",
+                          edgecolors=TEXT, zorder=3,
+                          label="consumer's own clock" if run == 1 else None)
+        panel.set_title(f"{ipc} ({len(runs)} runs)", fontsize=11)
+        panel.set_xlabel("second of the run")
+        panel.set_ylim(0, None)
+        panel.tick_params(length=0)
+        panel.grid(axis="y")
+        panel.legend(frameon=False, loc="lower right")
+    panels[0].set_ylabel("p50 age in milliseconds")
+    figure.suptitle("io-intensive: age of the messages received in each second",
+                    fontsize=12)
+    save(figure, "message-age-io-intensive.png")
+
+
 def main():
     for workload in VARIANTS:
         plot_histograms(workload)
     plot_percentiles()
+    plot_age_market_data()
+    plot_age_io()
 
 
 if __name__ == "__main__":

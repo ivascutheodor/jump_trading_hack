@@ -5,7 +5,7 @@
 * A socket costs one system call per message on each side. Vectored I/O cuts this to one call for up to 64 messages.
 * Shared memory needs no system call to move data. It needs them only when one side has to sleep and the other has to wake it.
 * In `io-intensive`, every consumer calls `fsync` after each message. This takes most of the time and hides the differences between IPC mechanisms.
-* A `market-data` message is 25 to 230us old when the consumer receives it. In `io-intensive` the slow consumer lets messages pile up: they wait up to about 0.25 s with UNIX sockets and up to about 8 s with TCP.
+* A `market-data` message is 20 to 330us old when the consumer receives it. In `io-intensive` the slow consumer lets messages pile up: they wait up to about 0.2 s with UNIX sockets and up to about 6.5 s with TCP.
 
 ## How we measured
 
@@ -168,50 +168,54 @@ We did not modify any workload. We changed only the script that runs them, for t
 {"name":"message_age","count":100,"p50_us":49.2,"p90_us":57.3,"p99_us":57.3,"max_us":65.5}
 ```
 
-**`market-data` results.** A run sends only 100 messages and takes a few milliseconds, so `run.sh` records one sample per run. The age changed a lot between runs, so we also ran each socket variant 10 more times with the same binaries, outside `results/`. All 2,000 messages got an age and none were skipped. Ages in microseconds:
+**`market-data` results.** A run sends only 100 messages and takes a few milliseconds, so one run gives one sample, and the age changed a lot between runs. We therefore ran `run.sh` 10 more times for each socket variant and kept every output in `results/message-age/`. All 2,000 messages got an age and none were skipped.
+
+![Message age in market-data over 10 runs per variant](plots/message-age-market-data.png)
+
+Each dot is the p50 of one run, and its line goes up to the oldest message of that run. The exact values, in microseconds:
 
 | Run | `unix` p50 | `unix` max | `net` p50 | `net` max |
 | --- | ---: | ---: | ---: | ---: |
-| `run.sh` (`results/`) | 131.1 | 163.8 | 49.2 | 65.5 |
-| 1 | 98.3 | 114.7 | 24.6 | 65.5 |
-| 2 | 98.3 | 114.7 | 114.7 | 196.6 |
-| 3 | 163.8 | 163.8 | 81.9 | 196.6 |
-| 4 | 28.7 | 41.0 | 24.6 | 49.2 |
-| 5 | 98.3 | 114.7 | 65.5 | 131.1 |
-| 6 | 114.7 | 114.7 | 24.6 | 65.5 |
-| 7 | 114.7 | 131.1 | 28.7 | 49.2 |
-| 8 | 114.7 | 131.1 | 81.9 | 98.3 |
-| 9 | 98.3 | 114.7 | 196.6 | 229.4 |
-| 10 | 131.1 | 163.8 | 98.3 | 114.7 |
-| Median of runs 1-10 | 106.5 | 114.7 | 73.7 | 106.5 |
+| `results/` | 131.1 | 163.8 | 49.2 | 65.5 |
+| 1 | 131.1 | 131.1 | 57.3 | 114.7 |
+| 2 | 57.3 | 65.5 | 196.6 | 327.7 |
+| 3 | 49.2 | 81.9 | 81.9 | 163.8 |
+| 4 | 131.1 | 131.1 | 98.3 | 114.7 |
+| 5 | 41.0 | 49.2 | 81.9 | 81.9 |
+| 6 | 98.3 | 114.7 | 20.5 | 41.0 |
+| 7 | 163.8 | 163.8 | 20.5 | 41.0 |
+| 8 | 49.2 | 57.3 | 24.6 | 57.3 |
+| 9 | 229.4 | 229.4 | 49.2 | 262.1 |
+| 10 | 114.7 | 131.1 | 49.2 | 57.3 |
+| Median of runs 1-10 | 106.5 | 122.9 | 53.3 | 98.3 |
 
-**`io-intensive` results.** 10,000 messages per run, 3 runs per variant:
+**`io-intensive` results.** 10,000 messages per run and 3 runs per variant, also kept in `results/message-age/` with the latency each consumer logged itself.
+
+![Message age in io-intensive, second by second](plots/message-age-io-intensive.png)
+
+The line is the observer's p50 for each second. The circles are the median of the latencies the consumer measured itself in the same second. The observer prints the top of its histogram bucket, so its line can sit up to 25% above the circles.
 
 | IPC | Run | Aged | Skipped | Observer max | Consumer's own max |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `unix` | 1 | 10,000 | 0 | 268.4 ms | 248.7 ms |
-| `unix` | 2 | 10,000 | 0 | 234.9 ms | 233.2 ms |
-| `unix` | 3 | 10,000 | 0 | 234.9 ms | 227.3 ms |
-| `net` | 1 | 9,998 | 2 | 8,589.9 ms | 7,836.0 ms |
-| `net` | 2 | 9,998 | 2 | 7,516.2 ms | 6,886.5 ms |
-| `net` | 3 | 9,998 | 2 | 7,516.2 ms | 6,535.7 ms |
+| `unix` | 1 | 10,000 | 0 | 234.9 ms | 219.3 ms |
+| `unix` | 2 | 10,000 | 0 | 201.3 ms | 194.4 ms |
+| `unix` | 3 | 10,000 | 0 | 201.3 ms | 196.0 ms |
+| `net` | 1 | 9,998 | 2 | 7,516.2 ms | 6,517.8 ms |
+| `net` | 2 | 9,998 | 2 | 7,516.2 ms | 6,480.6 ms |
+| `net` | 3 | 9,998 | 2 | 6,442.5 ms | 6,414.0 ms |
 
-**Check against the consumer's own clock.** The `io-intensive` consumers log a latency for every message, measured with `clock_gettime` right after `recv` returns. In all 6 runs, the largest value in that log falls in the same histogram bucket as the observer's maximum. The observer prints the top of the bucket, so its value can be up to 25% higher. The medians agree too: with UNIX sockets the consumer's own p50 was 114.8 to 122.9 ms, and the observer's per-second p50 was almost always 117.4 or 134.2 ms, the tops of the two buckets around it. In each TCP run, 2 messages arrived in two pieces and were skipped: those runs show 2 extra `recvfrom` calls.
+**Check against the consumer's own clock.** The `io-intensive` consumers log a latency for every message, measured with `clock_gettime` right after `recv` returns. In all 6 runs, the largest value in that log falls in the same histogram bucket as the observer's maximum, and the chart shows that the medians of each second follow each other too. With UNIX sockets, the consumer's own p50 for a whole run was 108.7 to 114.5 ms, and the observer's per-second p50 was 117.4 ms in 18 of 21 seconds: the top of the bucket that holds those values. In each TCP run, 2 messages arrived in two pieces and were skipped, and those runs show 2 extra `recvfrom` calls.
 
 **What it shows.**
 
-* In `market-data`, `recv` takes under 1us (p90 of 0.3 to 0.9us), but the message is already 25 to 230us old by then. It spends that time waiting in the socket, not in the call.
-* With UNIX sockets, the p50 and the maximum of a run are at most two buckets apart, so all 100 messages wait about the same time. The difference between runs, 28.7 to 163.8us for the p50, is larger than the difference between UNIX and TCP, so one run cannot rank the two.
-* In `io-intensive`, the consumer handles only 1,200 to 1,600 messages per second because of `fsync`, which is slower than the producer. With UNIX sockets the small socket buffer fills up and `send` blocks the producer (the 48 calls of 10 ms or more above). The age therefore stays bounded, with a per-second p50 of 117 to 168 ms. At 1,400 messages per second, 130 ms means about 180 messages waiting.
-* With TCP, the kernel buffers all 10,000 messages and the producer finishes in the first second. The age then grows by about 1 s every second. In run 1 the per-second p50 was 0.47, 1.6, 2.7, 3.8, 5.4, 6.4, 6.4 and 7.5 s. A bigger buffer does not deliver prices sooner. It only lets them get older.
+* In `market-data`, `recv` takes about 1us or less (p90 of 0.4 to 1.3us in 19 of the 20 runs), but the message is already 20 to 330us old by then. It spends that time waiting in the socket, not in the call.
+* With UNIX sockets, the oldest message of a run is at most 1.7 times as old as its p50, so all 100 messages wait about the same time. Between runs, the p50 of the same variant changed by more than 5 times (41 to 229us for UNIX). TCP had the lower median (53 against 107us), but the two ranges overlap, so more runs would be needed to rank them.
+* In `io-intensive`, the consumer handles only 1,350 to 1,620 messages per second because of `fsync`, which is slower than the producer. With UNIX sockets the small socket buffer fills up and `send` blocks the producer (the 48 calls of 10 ms or more above), so the age stays flat at about 117 ms. At 1,500 messages per second, that is about 175 messages waiting in the socket.
+* With TCP, the kernel buffers all 10,000 messages and the producer finishes in the first second. The age then grows by about 1 s every second, from 0.47 s to 6.4 s, in all 3 runs. A bigger buffer does not deliver prices sooner. It only lets them get older.
 
-## Bonus: plotting script
+## Bonus: charts
 
-`tools/plot_results.py` reads `results/*.json` and draws the four charts in this report into `plots/`. It needs Python 3 and matplotlib. Run it again after `run.sh` to update the charts:
-
-```console
-python3 tools/plot_results.py
-```
+`tools/plot_results.py` draws every chart in this report from the JSON files, so the charts always match the data: the three duration histograms, the system call percentiles and the two message age charts. It needs Python 3 and matplotlib, and `python3 tools/plot_results.py` redraws them after new runs.
 
 ## Bonus: cost of the observer
 
