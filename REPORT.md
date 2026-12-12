@@ -20,6 +20,7 @@ Besides the required metrics, we added:
 | [Page faults and memory in use](#bonus-page-faults-and-memory-in-use) | Shows data arriving through shared memory, where there are no system calls: 50,000 messages caused only 4 page faults. |
 | [Reads and writes per file and socket](#bonus-reads-and-writes-per-file-socket-and-pipe) | `iovec` receives the same 270,000 bytes as `net` with 62 times fewer calls, but over 99% of the time goes into the `fsync` of one file. |
 | [Disk latency (block I/O)](#bonus-disk-latency-block-io) | Each `fsync` costs 3 disk writes and 2 flushes. The 10 ms `fsync` outliers are slow flushes of the virtual disk. |
+| [Cold start against warm start](#bonus-cold-start-against-warm-start) | A cold start costs about 2 ms of disk reads before the first message. Warming up removes it. |
 | [Latency alerts through a ring buffer](#bonus-latency-alerts-through-a-ring-buffer) | One line for each slow call, with the reason. On a busy machine, a `write` took 7.9 ms, and 6.6 ms of it was waiting for a CPU. |
 | [Cost of the observer](#bonus-cost-of-the-observer) | About 0.19us per system call, roughly 300 times less than `strace`. |
 | [Live dashboard](#bonus-live-dashboard) | Shows all of this in a window while the programs run, except the alerts. |
@@ -526,6 +527,33 @@ The "no observer" values were measured again on their own. In the first measurem
 * **Each `fsync` costs about 3 disk writes and 2 flushes.** This matches the 2 sleeps per `fsync` that the scheduler part found. The consumer writes about 51 bytes per message, but the disk receives about 16 KB per `fsync`: the data block, plus the ext4 journal. Our guess is that the 2 flushes are the journal's commit, before and after its last block, but we did not check this.
 * **Most of the time of a typical `fsync` is the disk.** A write takes 41us (p50) and a flush 197us. 3 writes and 2 flushes add up to about 520us, against 655us for `fsync`. All of these are bucket tops, so this is a rough comparison.
 * **The slow `fsync` calls are slow flushes.** In every second, the slowest flush took at least half as long as the slowest `fsync`, while no write took more than 1.6 ms. In all 4 seconds where an `fsync` took about 10 ms, a flush took about 10 ms too (same histogram bucket). The 21 ms `fsync` came with a 16.8 ms flush. So the outliers come from the virtual disk emptying its cache, not from the filesystem or the CPU.
+
+## Bonus: cold start against warm start
+
+**What it shows.** Trading firms warm up their systems before the market opens, so the first orders of the day do not pay for a cold start. We cannot change the workloads, so we measured what a cold start costs instead. `tools/warmup.sh` runs the `market-data` `net` consumer under the observer (with `--blkio`) right after emptying the page cache (cold), then runs it again (warm). It did this 5 times. The files are in `results/warmup/`. The workload itself is unchanged.
+
+**How it works.** Before each cold run, the script calls `sync` and writes 3 to `/proc/sys/vm/drop_caches`, so the kernel forgets the files it had in memory. The next start has to read the program and its input file from the disk again. Pages that a running process still maps, such as the C library, stay in memory.
+
+| Median of 5 runs | Cold | Warm |
+| --- | ---: | ---: |
+| `execve` (start of the program) | 2,097us | 262us |
+| Time blocked during the whole run | 2,508us | 176us |
+| Disk read requests (`--blkio`) | 79 | 0 |
+| Slowest `recvfrom` | 917us | 229us |
+| System calls | 142 | 142 |
+| Minor / major page faults | 64 / 0 | 65 / 0 |
+| Message age, p50 | 66us | 115us |
+
+* **A cold start costs about 2 ms before the first message.** Starting the program takes 8 times longer, and the process is blocked 14 times longer, because it waits for 79 disk reads (up to 2.4 MB). In the warm runs, the disk was not read at all, or only twice.
+* **The program does the same work.** It makes the same 142 system calls and almost the same page faults in both cases. There are no major faults even when cold, because the file is read while the program starts, not when it touches its memory.
+* **Message age did not improve.** It was even higher in the warm runs. Earlier runs showed message age varying from 41 to 229us from one run to the next, so 5 runs cannot show a difference here. Warming up helps the start, not the steady flow of messages in this workload.
+
+**How firms do it, and what we would add if we could change the workload.** These are common techniques. We did not test them here.
+
+* Start the process well before the market opens, so the program and its files are already in memory.
+* Touch all the memory it will use and lock it with `mlock`, so no page fault happens on the first message.
+* Send fake messages through the whole path, so the CPU caches and branch predictors have seen the code.
+* Pin the process to a CPU that nothing else uses, so its caches stay warm.
 
 ## Bonus: message age (tick to consumer)
 
